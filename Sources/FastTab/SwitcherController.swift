@@ -13,6 +13,7 @@ final class SwitcherController: HotkeyManagerDelegate {
 
     private var sessionActive: Bool = false
     private var currentMode: SwitcherMode?
+    private var sessionTrigger: SwitchTrigger?
     private var items: [SwitcherItem] = []
     private var selectedIndex: Int = 0
     private var pendingShowWorkItem: DispatchWorkItem?
@@ -22,7 +23,7 @@ final class SwitcherController: HotkeyManagerDelegate {
     }
 
     var activeModifier: ModifierKind? {
-        sessionActive ? currentMode?.modifierKind : nil
+        sessionActive ? sessionTrigger?.modifierKind : nil
     }
 
     init(windowTracker: WindowTracker, tabProviderManager: TabProviderManager) {
@@ -42,8 +43,23 @@ final class SwitcherController: HotkeyManagerDelegate {
 
     // MARK: - HotkeyManagerDelegate (called on Main RunLoop from CGEventTap)
 
-    func hotkeyDidTriggerCommandTab(reverse: Bool) {
-        if sessionActive, currentMode == .windows {
+    func hotkeyDidTrigger(action: SwitchActionKind, trigger: SwitchTrigger, reverse: Bool) {
+        // Double-tapping the same trigger again while its sticky HUD is already open dismisses it cleanly
+        if trigger.isDoubleTap, sessionActive, sessionTrigger == trigger {
+            cancelSession()
+            return
+        }
+
+        switch action {
+        case .windows:
+            triggerWindowSwitcher(trigger: trigger, reverse: reverse)
+        case .tabs:
+            triggerTabSwitcher(trigger: trigger, reverse: reverse)
+        }
+    }
+
+    private func triggerWindowSwitcher(trigger: SwitchTrigger, reverse: Bool) {
+        if sessionActive, currentMode == .windows, !trigger.isDoubleTap {
             stepSelection(reverse: reverse)
             showHUDImmediatelyIfPending()
             return
@@ -73,12 +89,12 @@ final class SwitcherController: HotkeyManagerDelegate {
             )
         }
 
-        FastLog.info("Cmd+Tab trigger: count=\(mapped.count) lookup=\(lookupMs)ms top=\(windows.prefix(3).map(\.appName).joined(separator: ","))")
-        startSession(mode: .windows, items: mapped, reverse: reverse)
+        FastLog.info("\(trigger.displayName) trigger(windows): count=\(mapped.count) lookup=\(lookupMs)ms top=\(windows.prefix(3).map(\.appName).joined(separator: ","))")
+        startSession(mode: .windows, trigger: trigger, items: mapped, reverse: reverse)
     }
 
-    func hotkeyDidTriggerOptionTab(reverse: Bool) {
-        if sessionActive, currentMode?.modifierKind == .option {
+    private func triggerTabSwitcher(trigger: SwitchTrigger, reverse: Bool) {
+        if sessionActive, let mode = currentMode, mode != .windows, !trigger.isDoubleTap {
             stepSelection(reverse: reverse)
             showHUDImmediatelyIfPending()
             return
@@ -92,7 +108,7 @@ final class SwitcherController: HotkeyManagerDelegate {
         if tabProviderManager.isSupportedTabApp(bundleIdentifier: bundleID),
            let tabs = tabProviderManager.fetchTabs(for: frontApp, preferCache: true),
            tabs.count >= 2 {
-            startSession(mode: .tabs(appName: appName, bundleIdentifier: bundleID), items: tabs, reverse: reverse)
+            startSession(mode: .tabs(appName: appName, bundleIdentifier: bundleID), trigger: trigger, items: tabs, reverse: reverse)
 
             // Silently refresh tab list in background in case a new tab was just opened
             tabProviderManager.refreshCacheAsync(for: frontApp) { [weak self] freshTabs in
@@ -139,13 +155,14 @@ final class SwitcherController: HotkeyManagerDelegate {
 
         startSession(
             mode: .sameAppWindows(appName: appName, bundleIdentifier: bundleID),
+            trigger: trigger,
             items: fallbackItems,
             reverse: reverse
         )
     }
 
     func hotkeyDidReleaseModifier(_ modifier: ModifierKind) {
-        guard sessionActive, currentMode?.modifierKind == modifier else { return }
+        guard sessionActive, sessionTrigger?.modifierKind == modifier else { return }
         commitSelection()
     }
 
@@ -199,12 +216,13 @@ final class SwitcherController: HotkeyManagerDelegate {
 
     // MARK: - Session State Transitions
 
-    private func startSession(mode: SwitcherMode, items: [SwitcherItem], reverse: Bool) {
+    private func startSession(mode: SwitcherMode, trigger: SwitchTrigger, items: [SwitcherItem], reverse: Bool) {
         pendingShowWorkItem?.cancel()
         pendingShowWorkItem = nil
 
         self.sessionActive = true
         self.currentMode = mode
+        self.sessionTrigger = trigger
         self.items = items
 
         if items.count <= 1 {
@@ -213,7 +231,8 @@ final class SwitcherController: HotkeyManagerDelegate {
             self.selectedIndex = reverse ? (items.count - 1) : 1
         }
 
-        if fastSwitchDelayMs <= 0 {
+        // Double-tap triggers open a sticky HUD immediately; hold-modifier triggers respect blind fast-switch delay
+        if trigger.isDoubleTap || fastSwitchDelayMs <= 0 {
             hud.show(mode: mode, items: items, selectedIndex: selectedIndex)
         } else {
             let work = DispatchWorkItem { [weak self] in
@@ -251,6 +270,7 @@ final class SwitcherController: HotkeyManagerDelegate {
         let chosen = (selectedIndex >= 0 && selectedIndex < items.count) ? items[selectedIndex] : nil
         sessionActive = false
         currentMode = nil
+        sessionTrigger = nil
         items = []
         hud.hide()
 
@@ -263,6 +283,7 @@ final class SwitcherController: HotkeyManagerDelegate {
         pendingShowWorkItem = nil
         sessionActive = false
         currentMode = nil
+        sessionTrigger = nil
         items = []
         hud.hide()
     }

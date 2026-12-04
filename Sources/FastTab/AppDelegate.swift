@@ -11,19 +11,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private var permissionTimer: Timer?
 
-    private let kEnableCmdTab = "fasttab.enableCommandTab"
-    private let kEnableOptTab = "fasttab.enableOptionTab"
+    private let kEnableCmdTabLegacy = "fasttab.enableCommandTab"
+    private let kEnableOptTabLegacy = "fasttab.enableOptionTab"
+    private let kWindowTrigger = "fasttab.windowTrigger"
+    private let kTabTrigger = "fasttab.tabTrigger"
     private let kFastSwitchDelay = "fasttab.fastSwitchDelayMs.v2"
 
+    private let triggerChoices: [SwitchTrigger] = [.commandTab, .optionTab, .doubleCommand, .doubleOption, .disabled]
+
     private var permissionMenuItem: NSMenuItem!
-    private var cmdTabMenuItem: NSMenuItem!
-    private var optTabMenuItem: NSMenuItem!
+    private var windowTriggerMenuItem: NSMenuItem!
+    private var tabTriggerMenuItem: NSMenuItem!
     private var fastSwitchMenuItem: NSMenuItem!
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         UserDefaults.standard.register(defaults: [
-            kEnableCmdTab: true,
-            kEnableOptTab: true,
             kFastSwitchDelay: 150
         ])
 
@@ -42,8 +44,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         hotkeyManager = HotkeyManager()
         hotkeyManager.delegate = switcherController
-        hotkeyManager.enableCommandTab = initialSettings.enableCommandTab
-        hotkeyManager.enableOptionTab = initialSettings.enableOptionTab
+        hotkeyManager.windowTrigger = initialSettings.windowTrigger
+        hotkeyManager.tabTrigger = initialSettings.tabTrigger
 
         settingsWindowController = SettingsWindowController(settings: initialSettings)
         settingsWindowController.onSettingsChanged = { [weak self] updated in
@@ -64,7 +66,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         setupStatusBar()
         ensurePermissionsAndStart()
-        FastLog.info("FastTab launched (axTrusted=\(AXIsProcessTrusted()), delay=\(initialSettings.fastSwitchDelayMs)ms)")
+        FastLog.info("FastTab launched (axTrusted=\(AXIsProcessTrusted()), win=\(initialSettings.windowTrigger.rawValue), tab=\(initialSettings.tabTrigger.rawValue), delay=\(initialSettings.fastSwitchDelayMs)ms)")
 
         if !AXIsProcessTrusted() {
             openSettingsWindow()
@@ -84,27 +86,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Settings Sync
 
     private func loadSettings() -> FastTabSettings {
-        FastTabSettings(
-            enableCommandTab: UserDefaults.standard.bool(forKey: kEnableCmdTab),
-            enableOptionTab: UserDefaults.standard.bool(forKey: kEnableOptTab),
-            fastSwitchDelayMs: UserDefaults.standard.integer(forKey: kFastSwitchDelay)
+        let defaults = UserDefaults.standard
+
+        let windowTrigger: SwitchTrigger
+        if let raw = defaults.string(forKey: kWindowTrigger), let parsed = SwitchTrigger(rawValue: raw) {
+            windowTrigger = parsed
+        } else if defaults.object(forKey: kEnableCmdTabLegacy) != nil {
+            windowTrigger = defaults.bool(forKey: kEnableCmdTabLegacy) ? .commandTab : .disabled
+        } else {
+            windowTrigger = .commandTab
+        }
+
+        let tabTrigger: SwitchTrigger
+        if let raw = defaults.string(forKey: kTabTrigger), let parsed = SwitchTrigger(rawValue: raw) {
+            tabTrigger = parsed
+        } else if defaults.object(forKey: kEnableOptTabLegacy) != nil {
+            tabTrigger = defaults.bool(forKey: kEnableOptTabLegacy) ? .optionTab : .disabled
+        } else {
+            tabTrigger = .optionTab
+        }
+
+        return FastTabSettings(
+            windowTrigger: windowTrigger,
+            tabTrigger: tabTrigger,
+            fastSwitchDelayMs: defaults.integer(forKey: kFastSwitchDelay)
         )
     }
 
     private func applySettings(_ s: FastTabSettings) {
-        UserDefaults.standard.set(s.enableCommandTab, forKey: kEnableCmdTab)
-        UserDefaults.standard.set(s.enableOptionTab, forKey: kEnableOptTab)
+        UserDefaults.standard.set(s.windowTrigger.rawValue, forKey: kWindowTrigger)
+        UserDefaults.standard.set(s.tabTrigger.rawValue, forKey: kTabTrigger)
         UserDefaults.standard.set(s.fastSwitchDelayMs, forKey: kFastSwitchDelay)
 
-        hotkeyManager.enableCommandTab = s.enableCommandTab
-        hotkeyManager.enableOptionTab = s.enableOptionTab
+        hotkeyManager.windowTrigger = s.windowTrigger
+        hotkeyManager.tabTrigger = s.tabTrigger
         switcherController.fastSwitchDelayMs = s.fastSwitchDelayMs
 
-        cmdTabMenuItem?.state = s.enableCommandTab ? .on : .off
-        optTabMenuItem?.state = s.enableOptionTab ? .on : .off
+        refreshTriggerMenus(settings: s)
         fastSwitchMenuItem?.title = "极速盲切延迟（当前 \(s.fastSwitchDelayMs)ms）"
         fastSwitchMenuItem?.state = s.fastSwitchDelayMs > 0 ? .on : .off
         settingsWindowController?.update(settings: s)
+    }
+
+    private func refreshTriggerMenus(settings s: FastTabSettings) {
+        windowTriggerMenuItem?.title = "切换 App / 窗口：\(s.windowTrigger.displayName)"
+        if let sub = windowTriggerMenuItem?.submenu {
+            for item in sub.items {
+                item.state = (item.representedObject as? String) == s.windowTrigger.rawValue ? .on : .off
+            }
+        }
+        tabTriggerMenuItem?.title = "切换页签 / 同应用：\(s.tabTrigger.displayName)"
+        if let sub = tabTriggerMenuItem?.submenu {
+            for item in sub.items {
+                item.state = (item.representedObject as? String) == s.tabTrigger.rawValue ? .on : .off
+            }
+        }
     }
 
     // MARK: - Menu Bar UI
@@ -135,15 +171,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         menu.addItem(.separator())
 
-        cmdTabMenuItem = NSMenuItem(title: "启用 ⌘ + Tab 切换窗口", action: #selector(toggleCommandTab), keyEquivalent: "")
-        cmdTabMenuItem.target = self
-        cmdTabMenuItem.state = hotkeyManager.enableCommandTab ? .on : .off
-        menu.addItem(cmdTabMenuItem)
+        windowTriggerMenuItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        windowTriggerMenuItem.submenu = makeTriggerSubmenu(action: #selector(selectWindowTriggerFromMenu(_:)))
+        menu.addItem(windowTriggerMenuItem)
 
-        optTabMenuItem = NSMenuItem(title: "启用 ⌥ + Tab 切换页签 / 同应用窗口", action: #selector(toggleOptionTab), keyEquivalent: "")
-        optTabMenuItem.target = self
-        optTabMenuItem.state = hotkeyManager.enableOptionTab ? .on : .off
-        menu.addItem(optTabMenuItem)
+        tabTriggerMenuItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        tabTriggerMenuItem.submenu = makeTriggerSubmenu(action: #selector(selectTabTriggerFromMenu(_:)))
+        menu.addItem(tabTriggerMenuItem)
+
+        refreshTriggerMenus(settings: loadSettings())
 
         let delay = switcherController.fastSwitchDelayMs
         fastSwitchMenuItem = NSMenuItem(title: "极速盲切延迟（当前 \(delay)ms）", action: #selector(toggleFastSwitch), keyEquivalent: "")
@@ -238,15 +274,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    @objc private func toggleCommandTab() {
+    private func makeTriggerSubmenu(action: Selector) -> NSMenu {
+        let submenu = NSMenu()
+        for choice in triggerChoices {
+            let item = NSMenuItem(title: choice.displayName, action: action, keyEquivalent: "")
+            item.target = self
+            item.representedObject = choice.rawValue
+            submenu.addItem(item)
+        }
+        return submenu
+    }
+
+    @objc private func selectWindowTriggerFromMenu(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let selected = SwitchTrigger(rawValue: raw) else { return }
         var s = loadSettings()
-        s.enableCommandTab.toggle()
+        let previous = s.windowTrigger
+        s.windowTrigger = selected
+        if selected != .disabled && s.tabTrigger == selected {
+            s.tabTrigger = previous
+        }
         applySettings(s)
     }
 
-    @objc private func toggleOptionTab() {
+    @objc private func selectTabTriggerFromMenu(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let selected = SwitchTrigger(rawValue: raw) else { return }
         var s = loadSettings()
-        s.enableOptionTab.toggle()
+        let previous = s.tabTrigger
+        s.tabTrigger = selected
+        if selected != .disabled && s.windowTrigger == selected {
+            s.windowTrigger = previous
+        }
         applySettings(s)
     }
 

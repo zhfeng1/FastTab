@@ -32,6 +32,41 @@ enum ModifierKind: Equatable {
     case option
 }
 
+enum SwitchTrigger: String, CaseIterable {
+    case commandTab = "commandTab"
+    case optionTab = "optionTab"
+    case doubleCommand = "doubleCommand"
+    case doubleOption = "doubleOption"
+    case disabled = "disabled"
+
+    var displayName: String {
+        switch self {
+        case .commandTab: return "⌘ + Tab"
+        case .optionTab: return "⌥ + Tab"
+        case .doubleCommand: return "双击 ⌘"
+        case .doubleOption: return "双击 ⌥"
+        case .disabled: return "关闭"
+        }
+    }
+
+    var modifierKind: ModifierKind? {
+        switch self {
+        case .commandTab: return .command
+        case .optionTab: return .option
+        case .doubleCommand, .doubleOption, .disabled: return nil
+        }
+    }
+
+    var isDoubleTap: Bool {
+        self == .doubleCommand || self == .doubleOption
+    }
+}
+
+enum SwitchActionKind: Equatable {
+    case windows
+    case tabs
+}
+
 struct WindowInfo {
     let windowID: CGWindowID
     let pid: pid_t
