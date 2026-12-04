@@ -1,10 +1,11 @@
 import AppKit
 import ApplicationServices
 
-/// Coordinates tab discovery, MRU ordering, activation, and closing for Chrome, ego-lite, and JetBrains IDEs.
+/// Coordinates tab discovery, MRU ordering, activation, and closing for Chromium browsers, JetBrains IDEs, and native macOS NSWindow tab bars.
 final class TabProviderManager {
     private let browserProvider = ChromiumAppleScriptTabProvider()
     private let jetBrainsProvider = JetBrainsAXTabProvider()
+    private let nativeWindowProvider = NativeWindowAXTabProvider()
 
     private let mruLock = NSLock()
     /// Keyed by "bundleID:windowKey" -> ordered list of tab keys (most recent first)
@@ -24,12 +25,14 @@ final class TabProviderManager {
     func invalidateAllCaches() {
         browserProvider.invalidateCache()
         jetBrainsProvider.invalidateCache()
+        nativeWindowProvider.invalidateCache()
     }
 
     /// Returns whether the bundle ID is a dedicated tab-switching target.
     func isSupportedTabApp(bundleIdentifier: String) -> Bool {
         browserProvider.supports(bundleIdentifier: bundleIdentifier) ||
-        jetBrainsProvider.supports(bundleIdentifier: bundleIdentifier)
+        jetBrainsProvider.supports(bundleIdentifier: bundleIdentifier) ||
+        nativeWindowProvider.supports(bundleIdentifier: bundleIdentifier)
     }
 
     /// Fetches tabs for the frontmost window of the given app, sorted by per-window MRU.
@@ -68,6 +71,20 @@ final class TabProviderManager {
             )
         }
 
+        if nativeWindowProvider.supports(bundleIdentifier: bundleID) {
+            guard let snapshot = nativeWindowProvider.fetchFocusedWindowTabs(
+                app: app,
+                preferCache: preferCache
+            ), snapshot.items.count >= 2 else {
+                return nil
+            }
+            return applyMRU(
+                items: snapshot.items,
+                windowKey: snapshot.windowKey ?? "\(bundleID):\(snapshot.windowID)",
+                activeID: snapshot.activeItemID
+            )
+        }
+
         return nil
     }
 
@@ -98,6 +115,9 @@ final class TabProviderManager {
                     recordMRUSelection(windowKey: "\(bid):\(wid)", itemID: item.id)
                 }
                 jetBrainsProvider.activateTab(pid: pid, element: element)
+            case .nativeWindowAX(let pid, let windowKey, let element):
+                recordMRUSelection(windowKey: windowKey, itemID: item.id)
+                nativeWindowProvider.activateTab(pid: pid, element: element)
             case .fallbackWindow(let win):
                 windowTracker.focus(window: win)
             }
@@ -115,6 +135,8 @@ final class TabProviderManager {
                 browserProvider.closeTab(bundleID: bundleID, windowIndex: windowIndex, tabIndex: tabIndex)
             case .jetBrainsAX(_, let element):
                 jetBrainsProvider.closeTab(element: element)
+            case .nativeWindowAX(let pid, _, let element):
+                nativeWindowProvider.closeTab(pid: pid, element: element)
             case .fallbackWindow(let win):
                 windowTracker.close(window: win)
             }
@@ -153,6 +175,12 @@ final class TabProviderManager {
             let diag = jetBrainsProvider.diagnose(app: app)
             let ms = Int((CFAbsoluteTimeGetCurrent() - start) * 1000)
             lines.append("Provider: JetBrainsAX (\(ms)ms)")
+            lines.append(diag)
+        } else if nativeWindowProvider.supports(bundleIdentifier: bid) {
+            let start = CFAbsoluteTimeGetCurrent()
+            let diag = nativeWindowProvider.diagnose(app: app)
+            let ms = Int((CFAbsoluteTimeGetCurrent() - start) * 1000)
+            lines.append("Provider: NativeWindowAX (\(ms)ms)")
             lines.append(diag)
         } else {
             lines.append("Provider: Fallback (SameAppWindows)")
@@ -216,9 +244,24 @@ final class TabProviderManager {
 
 struct TabSnapshot {
     let windowID: CGWindowID
+    let windowKey: String?
     let items: [SwitcherItem]
     let activeItemID: String?
     let timestamp: CFAbsoluteTime
+
+    init(
+        windowID: CGWindowID,
+        windowKey: String? = nil,
+        items: [SwitcherItem],
+        activeItemID: String?,
+        timestamp: CFAbsoluteTime
+    ) {
+        self.windowID = windowID
+        self.windowKey = windowKey
+        self.items = items
+        self.activeItemID = activeItemID
+        self.timestamp = timestamp
+    }
 }
 
 // MARK: - 1. Chromium / Chrome / ego-lite Provider (Fast In-Process Compiled AppleScript)
@@ -742,6 +785,536 @@ final class JetBrainsAXTabProvider {
         let ext = (filename as NSString).pathExtension.uppercased()
         guard !ext.isEmpty, ext.count <= 5 else { return nil }
         return ext
+    }
+
+    private func axString(_ el: AXUIElement, _ attr: String) -> String? {
+        var ref: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(el, attr as CFString, &ref) == .success else { return nil }
+        return ref as? String
+    }
+
+    private func axFrame(_ el: AXUIElement) -> CGRect {
+        var pos = CGPoint.zero
+        var size = CGSize.zero
+        var posRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(el, kAXPositionAttribute as CFString, &posRef) == .success,
+           let posRef {
+            AXValueGetValue(posRef as! AXValue, .cgPoint, &pos)
+        }
+        var sizeRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(el, kAXSizeAttribute as CFString, &sizeRef) == .success,
+           let sizeRef {
+            AXValueGetValue(sizeRef as! AXValue, .cgSize, &size)
+        }
+        return CGRect(origin: pos, size: size)
+    }
+
+    private func postCommandW() {
+        let src = CGEventSource(stateID: .hidSystemState)
+        let keyDown = CGEvent(keyboardEventSource: src, virtualKey: 13, keyDown: true)
+        keyDown?.flags = .maskCommand
+        let keyUp = CGEvent(keyboardEventSource: src, virtualKey: 13, keyDown: false)
+        keyUp?.flags = .maskCommand
+        keyDown?.post(tap: .cghidEventTap)
+        keyUp?.post(tap: .cghidEventTap)
+    }
+}
+
+// MARK: - 3. Universal macOS Native NSWindow Tab Provider (Ghostty / Finder / Terminal / Safari / Xcode / etc.)
+
+final class NativeWindowAXTabProvider {
+    private let cacheLock = NSLock()
+    private var snapshotCache: [pid_t: TabSnapshot] = [:]
+    private let cacheTTL: TimeInterval = 2.5
+
+    private let excludedBundleIDs: Set<String> = {
+        var set: Set<String> = ["com.fasttab.app"]
+        if let own = Bundle.main.bundleIdentifier {
+            set.insert(own)
+        }
+        return set
+    }()
+
+    func invalidateCache() {
+        cacheLock.lock()
+        snapshotCache.removeAll()
+        cacheLock.unlock()
+    }
+
+    func supports(bundleIdentifier: String) -> Bool {
+        !bundleIdentifier.isEmpty && !excludedBundleIDs.contains(bundleIdentifier)
+    }
+
+    func fetchFocusedWindowTabs(app: NSRunningApplication, preferCache: Bool) -> TabSnapshot? {
+        guard AXIsProcessTrusted() else { return nil }
+        let pid = app.processIdentifier
+        let bundleID = app.bundleIdentifier ?? "pid-\(pid)"
+
+        if preferCache {
+            cacheLock.lock()
+            let cached = snapshotCache[pid]
+            cacheLock.unlock()
+            if let cached, (CFAbsoluteTimeGetCurrent() - cached.timestamp) < cacheTTL {
+                return cached.items.count >= 2 ? cached : nil
+            }
+        }
+
+        let axApp = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(axApp, 0.15)
+
+        guard let focusedWindow = resolveFocusedWindow(axApp: axApp) else {
+            storeEmptyCache(pid: pid, windowID: 0)
+            return nil
+        }
+
+        // Ignore non-standard dialogs, sheets, popovers, or floating panels
+        let winSubrole = axString(focusedWindow, kAXSubroleAttribute) ?? ""
+        let ignoredSubroles: Set<String> = [
+            "AXDialog", "AXSheet", "AXSystemDialog", "AXFloatingWindow", "AXSystemFloatingWindow", "AXPopover"
+        ]
+        if !winSubrole.isEmpty && ignoredSubroles.contains(winSubrole) {
+            storeEmptyCache(pid: pid, windowID: 0)
+            return nil
+        }
+
+        let wid = PrivateAPIs.windowID(for: focusedWindow) ?? 0
+        let windowTitle = axString(focusedWindow, kAXTitleAttribute) ?? ""
+        let windowFrame = axFrame(focusedWindow)
+
+        let candidates = scanNativeTabGroups(in: focusedWindow, windowFrame: windowFrame)
+        guard let chosen = pickWindowTabGroup(from: candidates, windowTitle: windowTitle),
+              chosen.tabs.count >= 2 else {
+            storeEmptyCache(pid: pid, windowID: wid)
+            return nil
+        }
+
+        // Native NSWindowTabGroup assigns each tab its own CGWindowID, so key MRU by stable window frame bucket
+        let windowKey: String
+        if windowFrame.width > 0 && windowFrame.height > 0 {
+            let bx = Int(round(windowFrame.origin.x / 20.0))
+            let by = Int(round(windowFrame.origin.y / 20.0))
+            let bw = Int(round(windowFrame.width / 20.0))
+            let bh = Int(round(windowFrame.height / 20.0))
+            windowKey = "\(bundleID):frame:\(bx)_\(by)_\(bw)_\(bh)"
+        } else {
+            windowKey = "\(bundleID):pid:\(pid)"
+        }
+
+        let appName = app.localizedName ?? bundleID
+        let icon = app.icon
+        var activeID: String?
+        var titleOccurrences: [String: Int] = [:]
+        var items: [SwitcherItem] = []
+
+        for tab in chosen.tabs {
+            let occ = titleOccurrences[tab.title, default: 0]
+            titleOccurrences[tab.title] = occ + 1
+
+            let itemID = "native:\(bundleID):\(tab.title)#\(occ)"
+            if tab.isSelected {
+                activeID = itemID
+            }
+            let subtitle = (!tab.help.isEmpty && tab.help != tab.title) ? tab.help : appName
+            items.append(SwitcherItem(
+                id: itemID,
+                title: tab.title,
+                subtitle: subtitle,
+                icon: icon,
+                isCurrent: tab.isSelected,
+                isMinimized: false,
+                badge: nil,
+                payload: .tab(.nativeWindowAX(pid: pid, windowKey: windowKey, element: tab.element))
+            ))
+        }
+
+        let snapshot = TabSnapshot(
+            windowID: wid,
+            windowKey: windowKey,
+            items: items,
+            activeItemID: activeID,
+            timestamp: CFAbsoluteTimeGetCurrent()
+        )
+
+        cacheLock.lock()
+        snapshotCache[pid] = snapshot
+        cacheLock.unlock()
+
+        return snapshot
+    }
+
+    func activateTab(pid: pid_t, element: AXUIElement) {
+        DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+            let err = AXUIElementPerformAction(element, kAXPressAction as CFString)
+            if err != .success {
+                AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, 1 as CFNumber)
+                AXUIElementSetAttributeValue(element, kAXSelectedAttribute as CFString, kCFBooleanTrue)
+            }
+            self?.cacheLock.lock()
+            self?.snapshotCache.removeValue(forKey: pid)
+            self?.cacheLock.unlock()
+        }
+    }
+
+    func closeTab(pid: pid_t, element: AXUIElement) {
+        DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+            guard let self else { return }
+            defer {
+                self.cacheLock.lock()
+                self.snapshotCache.removeValue(forKey: pid)
+                self.cacheLock.unlock()
+            }
+
+            // 1. Prefer pressing the native close button embedded inside the AXTabButton
+            var childrenRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &childrenRef) == .success,
+               let children = childrenRef as? [AXUIElement] {
+                for child in children {
+                    let role = self.axString(child, kAXRoleAttribute) ?? ""
+                    let subrole = self.axString(child, kAXSubroleAttribute) ?? ""
+                    let desc = (self.axString(child, kAXDescriptionAttribute) ?? "").lowercased()
+                    let title = (self.axString(child, kAXTitleAttribute) ?? "").lowercased()
+                    if role == kAXButtonRole && (
+                        subrole == "AXCloseButton" ||
+                        desc.contains("close") || desc.contains("关闭") ||
+                        title.contains("close") || title.contains("关闭") ||
+                        children.count == 1
+                    ) {
+                        if AXUIElementPerformAction(child, kAXPressAction as CFString) == .success {
+                            return
+                        }
+                    }
+                }
+            }
+
+            // 2. Fallback: activate the tab then send Cmd+W
+            AXUIElementPerformAction(element, kAXPressAction as CFString)
+            usleep(45_000)
+            self.postCommandW()
+        }
+    }
+
+    func diagnose(app: NSRunningApplication) -> String {
+        guard AXIsProcessTrusted() else {
+            return "无辅助功能权限"
+        }
+        let axApp = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(axApp, 0.25)
+        guard let win = resolveFocusedWindow(axApp: axApp) else {
+            return "未获取到 focusedWindow（将降级为同应用窗口切换）"
+        }
+        let winTitle = axString(win, kAXTitleAttribute) ?? ""
+        let winSubrole = axString(win, kAXSubroleAttribute) ?? ""
+        let winFrame = axFrame(win)
+
+        var topChildrenDesc: [String] = []
+        var chRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(win, kAXChildrenAttribute as CFString, &chRef) == .success,
+           let ch = chRef as? [AXUIElement] {
+            for c in ch.prefix(15) {
+                let r = axString(c, kAXRoleAttribute) ?? "?"
+                let s = axString(c, kAXSubroleAttribute) ?? ""
+                topChildrenDesc.append(s.isEmpty ? r : "\(r)(\(s))")
+            }
+        }
+
+        let groups = scanNativeTabGroups(in: win, windowFrame: winFrame)
+        var out: [String] = [
+            "Window: \"\(winTitle)\" subrole=\(winSubrole) frame=\(Int(winFrame.origin.x)),\(Int(winFrame.origin.y)) \(Int(winFrame.width))x\(Int(winFrame.height))",
+            "Window children: \(topChildrenDesc.joined(separator: ", "))",
+            "Matched Native TabGroups: \(groups.count)"
+        ]
+        for (i, g) in groups.enumerated() {
+            let names = g.tabs.prefix(8).map { ($0.isSelected ? "*" : "") + $0.title }.joined(separator: ", ")
+            out.append("  Group \(i) (depth=\(g.depth), tabBtn=\(g.hasTabButtonSubrole), relY=\(Int(g.relativeY)), w=\(Int(g.spanWidth)), count=\(g.tabs.count)): \(names)")
+        }
+        if groups.isEmpty {
+            out.append("Fallback: SameAppWindows")
+        }
+        return out.joined(separator: "\n")
+    }
+
+    // MARK: - Private Helpers
+
+    private struct RawTab {
+        let title: String
+        let help: String
+        let isSelected: Bool
+        let isTabButtonSubrole: Bool
+        let frame: CGRect
+        let element: AXUIElement
+    }
+
+    private struct CandidateTabGroup {
+        let tabs: [RawTab]
+        let depth: Int
+        let hasTabButtonSubrole: Bool
+        let relativeY: CGFloat
+        let spanWidth: CGFloat
+    }
+
+    private func storeEmptyCache(pid: pid_t, windowID: CGWindowID) {
+        let empty = TabSnapshot(
+            windowID: windowID,
+            windowKey: nil,
+            items: [],
+            activeItemID: nil,
+            timestamp: CFAbsoluteTimeGetCurrent()
+        )
+        cacheLock.lock()
+        snapshotCache[pid] = empty
+        cacheLock.unlock()
+    }
+
+    private func resolveFocusedWindow(axApp: AXUIElement) -> AXUIElement? {
+        var winRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(axApp, kAXFocusedWindowAttribute as CFString, &winRef) == .success,
+           let winRef {
+            return (winRef as! AXUIElement)
+        }
+        if AXUIElementCopyAttributeValue(axApp, kAXMainWindowAttribute as CFString, &winRef) == .success,
+           let winRef {
+            return (winRef as! AXUIElement)
+        }
+        if AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &winRef) == .success,
+           let wins = winRef as? [AXUIElement] {
+            return wins.first
+        }
+        return nil
+    }
+
+    private func scanNativeTabGroups(in root: AXUIElement, windowFrame: CGRect) -> [CandidateTabGroup] {
+        var results: [CandidateTabGroup] = []
+        var visited = 0
+        let maxNodes = 180
+        let maxDepth = 5
+
+        // Prune heavy body/content subtrees so non-tabbed apps finish in <1ms
+        let skipRoles: Set<String> = [
+            "AXTextArea", "AXTextField", "AXOutline", "AXTable", "AXList",
+            "AXWebArea", "AXScrollArea", "AXMenuBar", "AXMenu", "AXScrollBar",
+            "AXStaticText", "AXImage", "AXPopUpButton", "AXCheckBox", "AXSlider"
+        ]
+
+        func evaluateCandidate(tabs: [RawTab], depth: Int) {
+            guard tabs.count >= 2 else { return }
+
+            let hasTabButton = tabs.contains { $0.isTabButtonSubrole }
+            let validFrames = tabs.map(\.frame).filter { $0.width > 0 && $0.height > 0 }
+
+            var relativeY: CGFloat = 0
+            var spanWidth: CGFloat = 0
+
+            if windowFrame.width > 0 && windowFrame.height > 0 && !validFrames.isEmpty {
+                let minY = validFrames.map(\.minY).min() ?? 0
+                let maxY = validFrames.map(\.maxY).max() ?? 0
+                let minX = validFrames.map(\.minX).min() ?? 0
+                let maxX = validFrames.map(\.maxX).max() ?? 0
+                let maxTabHeight = validFrames.map(\.height).max() ?? 0
+
+                relativeY = minY - windowFrame.origin.y
+                spanWidth = maxX - minX
+
+                // Must be a horizontal tab strip in the top region of the window
+                if relativeY < -20 || relativeY > 150 { return }
+                if maxTabHeight > 64 || (maxY - minY) > 72 { return }
+
+                if !hasTabButton {
+                    // Without explicit AXTabButton subrole, require stricter top-bar geometry
+                    if depth > 2 || relativeY > 105 || spanWidth < windowFrame.width * 0.45 {
+                        return
+                    }
+                } else {
+                    if spanWidth < min(windowFrame.width * 0.18, 120) {
+                        return
+                    }
+                }
+            } else {
+                // If frames are unavailable (e.g. hidden titlebar), only trust genuine AXTabButton subroles near root
+                guard hasTabButton && depth <= 3 else { return }
+            }
+
+            results.append(CandidateTabGroup(
+                tabs: tabs,
+                depth: depth,
+                hasTabButtonSubrole: hasTabButton,
+                relativeY: relativeY,
+                spanWidth: spanWidth
+            ))
+        }
+
+        func walk(_ el: AXUIElement, depth: Int) {
+            if depth > maxDepth || visited >= maxNodes { return }
+            visited += 1
+
+            let role = axString(el, kAXRoleAttribute) ?? ""
+            if depth > 0 && skipRoles.contains(role) { return }
+
+            if role == kAXTabGroupRole {
+                let tabs = extractTabs(fromTabGroup: el)
+                evaluateCandidate(tabs: tabs, depth: depth)
+                // Do not descend into tab group's body content
+                return
+            }
+
+            var childrenRef: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &childrenRef) == .success,
+                  let children = childrenRef as? [AXUIElement] else {
+                return
+            }
+
+            // Support titlebar-merged native tabs placed directly inside AXToolbar / top AXGroup
+            if (role == kAXGroupRole || role == "AXToolbar") && depth <= 2 {
+                let strictTabButtons = extractTabButtons(from: children, requireTabButtonSubrole: true)
+                if strictTabButtons.count >= 2 {
+                    evaluateCandidate(tabs: strictTabButtons, depth: depth)
+                    return
+                }
+            }
+
+            for child in children.prefix(40) {
+                walk(child, depth: depth + 1)
+            }
+        }
+
+        walk(root, depth: 0)
+        return results
+    }
+
+    private func extractTabs(fromTabGroup group: AXUIElement) -> [RawTab] {
+        // Prefer standard macOS AXTabGroup kAXTabsAttribute
+        var tabsRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(group, kAXTabsAttribute as CFString, &tabsRef) == .success,
+           let tabElements = tabsRef as? [AXUIElement], !tabElements.isEmpty {
+            let parsed = tabElements.enumerated().compactMap { idx, el in
+                parseTabElement(el, fallbackIndex: idx + 1)
+            }
+            if !parsed.isEmpty { return parsed }
+        }
+        // Fallback: direct radio/tab button children (ignoring "+" new-tab AXButton)
+        var childrenRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(group, kAXChildrenAttribute as CFString, &childrenRef) == .success,
+           let children = childrenRef as? [AXUIElement] {
+            return extractTabButtons(from: children, requireTabButtonSubrole: false)
+        }
+        return []
+    }
+
+    private func extractTabButtons(from elements: [AXUIElement], requireTabButtonSubrole: Bool) -> [RawTab] {
+        var tabs: [RawTab] = []
+        for el in elements {
+            let role = axString(el, kAXRoleAttribute) ?? ""
+            let subrole = axString(el, kAXSubroleAttribute) ?? ""
+            let isTabButton = (subrole == "AXTabButton")
+            if requireTabButtonSubrole {
+                guard isTabButton else { continue }
+            } else {
+                guard role == kAXRadioButtonRole || isTabButton else { continue }
+            }
+            if let parsed = parseTabElement(el, fallbackIndex: tabs.count + 1) {
+                tabs.append(parsed)
+            }
+        }
+        return tabs
+    }
+
+    private func parseTabElement(_ el: AXUIElement, fallbackIndex: Int) -> RawTab? {
+        let subrole = axString(el, kAXSubroleAttribute) ?? ""
+        let isTabButton = (subrole == "AXTabButton")
+
+        let title = (axString(el, kAXTitleAttribute) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let desc = (axString(el, kAXDescriptionAttribute) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let help = (axString(el, kAXHelpAttribute) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        var displayTitle = !title.isEmpty ? title : desc
+        if displayTitle.isEmpty {
+            displayTitle = extractChildStaticText(from: el) ?? ""
+        }
+        if displayTitle.isEmpty {
+            displayTitle = help
+        }
+        if displayTitle.isEmpty {
+            guard isTabButton else { return nil }
+            displayTitle = "Tab \(fallbackIndex)"
+        }
+
+        var isSelected = false
+        var valRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(el, kAXValueAttribute as CFString, &valRef) == .success {
+            if let num = valRef as? NSNumber {
+                isSelected = num.intValue == 1
+            } else if let boolVal = valRef as? Bool {
+                isSelected = boolVal
+            }
+        }
+        if !isSelected {
+            var selRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(el, kAXSelectedAttribute as CFString, &selRef) == .success,
+               let b = selRef as? Bool {
+                isSelected = b
+            }
+        }
+
+        return RawTab(
+            title: displayTitle,
+            help: help,
+            isSelected: isSelected,
+            isTabButtonSubrole: isTabButton,
+            frame: axFrame(el),
+            element: el
+        )
+    }
+
+    private func extractChildStaticText(from el: AXUIElement, depth: Int = 0) -> String? {
+        guard depth <= 2 else { return nil }
+        var childrenRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &childrenRef) == .success,
+              let children = childrenRef as? [AXUIElement] else {
+            return nil
+        }
+        for child in children.prefix(8) {
+            let role = axString(child, kAXRoleAttribute) ?? ""
+            if role == kAXStaticTextRole {
+                if let val = axString(child, kAXValueAttribute)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !val.isEmpty {
+                    return val
+                }
+                if let t = axString(child, kAXTitleAttribute)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !t.isEmpty {
+                    return t
+                }
+            } else if role == kAXGroupRole, let nested = extractChildStaticText(from: child, depth: depth + 1) {
+                return nested
+            }
+        }
+        return nil
+    }
+
+    private func pickWindowTabGroup(from groups: [CandidateTabGroup], windowTitle: String) -> CandidateTabGroup? {
+        guard !groups.isEmpty else { return nil }
+        if groups.count == 1 { return groups[0] }
+
+        return groups.max { a, b in
+            scoreGroup(a, windowTitle: windowTitle) < scoreGroup(b, windowTitle: windowTitle)
+        }
+    }
+
+    private func scoreGroup(_ group: CandidateTabGroup, windowTitle: String) -> Int {
+        var score = 0
+        if group.hasTabButtonSubrole { score += 120 }
+        score -= group.depth * 20
+        score -= Int(max(group.relativeY, 0)) / 3
+        if group.spanWidth > 300 { score += 25 }
+        if !windowTitle.isEmpty {
+            for tab in group.tabs where tab.isSelected {
+                if windowTitle.contains(tab.title) || tab.title.contains(windowTitle) {
+                    score += 80
+                }
+            }
+        }
+        return score
     }
 
     private func axString(_ el: AXUIElement, _ attr: String) -> String? {

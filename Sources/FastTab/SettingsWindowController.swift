@@ -21,7 +21,7 @@ final class SettingsWindowController: NSWindowController {
     private let authButton = NSButton(title: "打开系统设置", target: nil, action: nil)
 
     private let cmdTabCheckbox = NSButton(checkboxWithTitle: "启用 ⌘ + Tab 跨桌面窗口切换", target: nil, action: nil)
-    private let optTabCheckbox = NSButton(checkboxWithTitle: "启用 ⌥ + Tab 同窗口页签切换（ego-lite / Chrome / IDEA）", target: nil, action: nil)
+    private let optTabCheckbox = NSButton(checkboxWithTitle: "启用 ⌥ + Tab 同窗口页签切换（浏览器 / IDEA / 原生标签页）", target: nil, action: nil)
 
     private let delaySlider = NSSlider(value: 150, minValue: 0, maxValue: 400, target: nil, action: nil)
     private let delayValueLabel = NSTextField(labelWithString: "150 ms")

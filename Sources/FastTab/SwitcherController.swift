@@ -86,7 +86,7 @@ final class SwitcherController: HotkeyManagerDelegate {
         let appName = frontApp.localizedName ?? "App"
         let bundleID = frontApp.bundleIdentifier ?? ""
 
-        // 1. Try dedicated tab provider (Chrome, ego-lite, IntelliJ IDEA / JetBrains)
+        // 1. Try dedicated tab provider (Chromium, JetBrains, or native macOS NSWindow tabs)
         if tabProviderManager.isSupportedTabApp(bundleIdentifier: bundleID),
            let tabs = tabProviderManager.fetchTabs(for: frontApp, preferCache: true),
            tabs.count >= 2 {

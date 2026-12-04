@@ -38,7 +38,7 @@ macOS 原生的 `⌘ + Tab` 只能按「应用」维度切换，跨桌面 Space 
 ## 🚀 核心特性
 
 - **⚡ 亚 5ms 响应的窗口索引**：后台通过 `AXObserver`、`NSWorkspace` 与增量同步常驻维护全桌面 Space 窗口 MRU 列表，触发热键直接读取内存热缓存，告别卡顿。
-- **🗂️ 同窗口页签切换 + 智能降级**：`⌥ + Tab` 原生支持主流 Chromium 浏览器（进程内预编译 AppleScript）与 JetBrains 全家桶（无插件 Accessibility 树解析）；遇到普通应用或单页签窗口时自动切换同应用其他窗口。
+- **🗂️ 同窗口页签切换 + 智能降级**：`⌥ + Tab` 原生支持主流 Chromium 浏览器（进程内预编译 AppleScript）、JetBrains 全家桶（无插件 Accessibility 树解析）以及 **所有采用 macOS 原生 `NSWindow` 标签栏的应用**（Ghostty、Finder、Terminal、Safari、Preview、Xcode 等）；遇到普通应用或单页签窗口时自动切换同应用其他窗口。
 - **💨 极速盲切（默认 `150 ms`，`0–400 ms` 可调）**：轻按并立即松开修饰键直接切回上一项，零视觉打扰；按住超过阈值或连续按 `Tab` 立即呈现居中毛玻璃 HUD。
 - **🎯 防误触的克制交互**：居中毛玻璃浮层支持方向键导航、`W` 原地关闭窗口/页签、`Enter` / `Space` 确认、鼠标**仅点击切换**（不劫持悬停）、`Esc` 或点击外部取消。
 - **🪶 纯原生零依赖**：无 Electron、无任何第三方 Swift Package，核心可执行文件约 500 KB，以 `LSUIElement` 轻驻菜单栏，被动观测 `⌘ + W` / `⌘ + Q` 即时清理失效缓存。
@@ -77,7 +77,8 @@ macOS 原生的 `⌘ + Tab` 只能按「应用」维度切换，跨桌面 Space 
 | :--- | :--- | :--- |
 | **Chromium 浏览器** | Google Chrome（含 Canary / Beta）、Brave、Microsoft Edge、Vivaldi、ego-lite / ego | 进程内预编译 AppleScript + 后台预热缓存 |
 | **JetBrains IDE** | IntelliJ IDEA、WebStorm、PyCharm、GoLand、CLion、Rider 等全部 `com.jetbrains.*` | 无插件 Accessibility (AX) 树智能评分识别 |
-| **其他所有应用** | Finder、Terminal、VS Code、微信、预览等任意 macOS 应用 | 自动降级为同应用多窗口 MRU 切换 |
+| **macOS 原生 `NSWindow` 标签页** | Ghostty、Finder、Terminal、Safari、Preview、TextEdit、Xcode 等所有原生标签栏应用 | 通用浅层 `AXTabGroup` / `AXTabButton` 自动识别（无需插件与自动化权限） |
+| **其他所有应用** | VS Code、微信等非原生标签页应用 | 自动降级为同应用多窗口 MRU 切换 |
 
 ---
 
@@ -144,6 +145,7 @@ flowchart LR
     Win --> API["PrivateAPIs<br/>SkyLight / SLPS 跨 Space 聚焦"]
     Tab --> Chrome["Chromium Provider<br/>编译态 AppleScript"]
     Tab --> JB["JetBrains Provider<br/>无插件 AX 树解析"]
+    Tab --> Native["NativeWindow Provider<br/>通用原生 NSWindow AXTabGroup"]
     Ctrl --> HUD["SwitcherHUD<br/>居中毛玻璃浮层"]
 ```
 
