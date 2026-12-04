@@ -328,7 +328,16 @@ private final class HUDRowView: NSView {
         iconView.alphaValue = item.isMinimized ? 0.55 : 1.0
 
         titleLabel.stringValue = item.title
-        subtitleLabel.stringValue = item.isMinimized ? "\(item.subtitle) · 已最小化" : item.subtitle
+        let trimmedSub = item.subtitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedSub.isEmpty {
+            subtitleLabel.stringValue = item.isMinimized ? "已最小化" : ""
+            subtitleLabel.isHidden = !item.isMinimized
+            titleLabel.frame.origin.y = item.isMinimized ? 7 : 15
+        } else {
+            subtitleLabel.stringValue = item.isMinimized ? "\(trimmedSub) · 已最小化" : trimmedSub
+            subtitleLabel.isHidden = false
+            titleLabel.frame.origin.y = 7
+        }
         activeDot.isHidden = !item.isCurrent
 
         if let badge = item.badge, !badge.isEmpty {

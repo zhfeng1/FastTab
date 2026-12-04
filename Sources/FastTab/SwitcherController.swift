@@ -59,10 +59,12 @@ final class SwitcherController: HotkeyManagerDelegate {
         }
 
         let mapped = windows.enumerated().map { idx, win in
-            SwitcherItem(
+            let windowTitle = win.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let subtitle = (!windowTitle.isEmpty && windowTitle != win.appName) ? windowTitle : ""
+            return SwitcherItem(
                 id: "win:\(win.windowID)",
-                title: win.displayTitle,
-                subtitle: win.appName,
+                title: win.appName,
+                subtitle: subtitle,
                 icon: win.icon,
                 isCurrent: idx == 0,
                 isMinimized: win.isMinimized,
