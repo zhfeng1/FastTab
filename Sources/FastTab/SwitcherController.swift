@@ -1,0 +1,267 @@
+import AppKit
+
+/// Core state machine coordinating Command+Tab (windows), Option+Tab (same-window tabs with fallback),
+/// 80ms blind fast-switching, and HUD lifecycle.
+final class SwitcherController: HotkeyManagerDelegate {
+    private let windowTracker: WindowTracker
+    private let tabProviderManager: TabProviderManager
+    private let hud = SwitcherHUD()
+
+    /// Delay before showing HUD so quick taps switch instantly with zero visual flicker.
+    var fastSwitchDelayMs: Int = 150
+    var onOpenSettings: (() -> Void)?
+
+    private var sessionActive: Bool = false
+    private var currentMode: SwitcherMode?
+    private var items: [SwitcherItem] = []
+    private var selectedIndex: Int = 0
+    private var pendingShowWorkItem: DispatchWorkItem?
+
+    var isSwitcherActive: Bool {
+        sessionActive
+    }
+
+    var activeModifier: ModifierKind? {
+        sessionActive ? currentMode?.modifierKind : nil
+    }
+
+    init(windowTracker: WindowTracker, tabProviderManager: TabProviderManager) {
+        self.windowTracker = windowTracker
+        self.tabProviderManager = tabProviderManager
+
+        hud.onCommitIndex = { [weak self] idx in
+            guard let self, self.sessionActive else { return }
+            self.selectedIndex = idx
+            self.commitSelection()
+        }
+        hud.onClickOutside = { [weak self] in
+            guard let self, self.sessionActive else { return }
+            self.cancelSession()
+        }
+    }
+
+    // MARK: - HotkeyManagerDelegate (called on Main RunLoop from CGEventTap)
+
+    func hotkeyDidTriggerCommandTab(reverse: Bool) {
+        if sessionActive, currentMode == .windows {
+            stepSelection(reverse: reverse)
+            showHUDImmediatelyIfPending()
+            return
+        }
+
+        // Start a new window switching session from hot in-memory MRU cache (<1ms)
+        let t0 = CFAbsoluteTimeGetCurrent()
+        let windows = windowTracker.cachedWindows()
+        let lookupMs = Int((CFAbsoluteTimeGetCurrent() - t0) * 1000)
+        guard !windows.isEmpty else {
+            windowTracker.refreshAsync()
+            return
+        }
+
+        let mapped = windows.enumerated().map { idx, win in
+            SwitcherItem(
+                id: "win:\(win.windowID)",
+                title: win.displayTitle,
+                subtitle: win.appName,
+                icon: win.icon,
+                isCurrent: idx == 0,
+                isMinimized: win.isMinimized,
+                badge: nil,
+                payload: .window(win)
+            )
+        }
+
+        FastLog.info("Cmd+Tab trigger: count=\(mapped.count) lookup=\(lookupMs)ms top=\(windows.prefix(3).map(\.appName).joined(separator: ","))")
+        startSession(mode: .windows, items: mapped, reverse: reverse)
+    }
+
+    func hotkeyDidTriggerOptionTab(reverse: Bool) {
+        if sessionActive, currentMode?.modifierKind == .option {
+            stepSelection(reverse: reverse)
+            showHUDImmediatelyIfPending()
+            return
+        }
+
+        guard let frontApp = windowTracker.frontmostApplication() else { return }
+        let appName = frontApp.localizedName ?? "App"
+        let bundleID = frontApp.bundleIdentifier ?? ""
+
+        // 1. Try dedicated tab provider (Chrome, ego-lite, IntelliJ IDEA / JetBrains)
+        if tabProviderManager.isSupportedTabApp(bundleIdentifier: bundleID),
+           let tabs = tabProviderManager.fetchTabs(for: frontApp, preferCache: true),
+           tabs.count >= 2 {
+            startSession(mode: .tabs(appName: appName, bundleIdentifier: bundleID), items: tabs, reverse: reverse)
+
+            // Silently refresh tab list in background in case a new tab was just opened
+            tabProviderManager.refreshCacheAsync(for: frontApp) { [weak self] freshTabs in
+                guard let self,
+                      self.sessionActive,
+                      case .tabs(_, let activeBid) = self.currentMode,
+                      activeBid == bundleID,
+                      let freshTabs,
+                      freshTabs.count >= 2 else {
+                    return
+                }
+                let prevID = self.selectedIndex < self.items.count ? self.items[self.selectedIndex].id : nil
+                if freshTabs.map(\.id) != self.items.map(\.id) {
+                    self.items = freshTabs
+                    if let prevID, let newIdx = freshTabs.firstIndex(where: { $0.id == prevID }) {
+                        self.selectedIndex = newIdx
+                    } else {
+                        self.selectedIndex = min(self.selectedIndex, freshTabs.count - 1)
+                    }
+                    if self.hud.isVisible {
+                        self.hud.show(mode: self.currentMode!, items: self.items, selectedIndex: self.selectedIndex)
+                    }
+                }
+            }
+            return
+        }
+
+        // 2. Fallback: same-app window switching (for non-tab apps or single-tab windows)
+        let sameAppWindows = windowTracker.cachedWindows(forPID: frontApp.processIdentifier)
+        guard !sameAppWindows.isEmpty else { return }
+
+        let fallbackItems = sameAppWindows.enumerated().map { idx, win in
+            SwitcherItem(
+                id: "same:\(win.windowID)",
+                title: win.displayTitle,
+                subtitle: win.appName,
+                icon: win.icon,
+                isCurrent: idx == 0,
+                isMinimized: win.isMinimized,
+                badge: nil,
+                payload: .tab(.fallbackWindow(win))
+            )
+        }
+
+        startSession(
+            mode: .sameAppWindows(appName: appName, bundleIdentifier: bundleID),
+            items: fallbackItems,
+            reverse: reverse
+        )
+    }
+
+    func hotkeyDidReleaseModifier(_ modifier: ModifierKind) {
+        guard sessionActive, currentMode?.modifierKind == modifier else { return }
+        commitSelection()
+    }
+
+    func hotkeyDidPressEscape() {
+        cancelSession()
+    }
+
+    func hotkeyDidPressArrow(next: Bool) {
+        guard sessionActive else { return }
+        stepSelection(reverse: !next)
+        showHUDImmediatelyIfPending()
+    }
+
+    func hotkeyDidPressCommit() {
+        guard sessionActive else { return }
+        commitSelection()
+    }
+
+    func hotkeyDidPressOpenSettings() {
+        cancelSession()
+        onOpenSettings?()
+    }
+
+    func hotkeyDidObserveExternalClose() {
+        tabProviderManager.invalidateAllCaches()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
+            self?.windowTracker.refreshAsync()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            self?.windowTracker.refreshAsync()
+        }
+    }
+
+    func hotkeyDidPressCloseItem() {
+        guard sessionActive, !items.isEmpty, selectedIndex < items.count else { return }
+        showHUDImmediatelyIfPending()
+
+        let target = items[selectedIndex]
+        tabProviderManager.close(item: target, windowTracker: windowTracker)
+
+        items.remove(at: selectedIndex)
+        if items.isEmpty {
+            cancelSession()
+            return
+        }
+        selectedIndex = min(selectedIndex, items.count - 1)
+        if let mode = currentMode {
+            hud.show(mode: mode, items: items, selectedIndex: selectedIndex)
+        }
+    }
+
+    // MARK: - Session State Transitions
+
+    private func startSession(mode: SwitcherMode, items: [SwitcherItem], reverse: Bool) {
+        pendingShowWorkItem?.cancel()
+        pendingShowWorkItem = nil
+
+        self.sessionActive = true
+        self.currentMode = mode
+        self.items = items
+
+        if items.count <= 1 {
+            self.selectedIndex = 0
+        } else {
+            self.selectedIndex = reverse ? (items.count - 1) : 1
+        }
+
+        if fastSwitchDelayMs <= 0 {
+            hud.show(mode: mode, items: items, selectedIndex: selectedIndex)
+        } else {
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, self.sessionActive, let activeMode = self.currentMode else { return }
+                self.hud.show(mode: activeMode, items: self.items, selectedIndex: self.selectedIndex)
+            }
+            pendingShowWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(fastSwitchDelayMs), execute: work)
+        }
+    }
+
+    private func stepSelection(reverse: Bool) {
+        guard !items.isEmpty else { return }
+        if reverse {
+            selectedIndex = (selectedIndex - 1 + items.count) % items.count
+        } else {
+            selectedIndex = (selectedIndex + 1) % items.count
+        }
+        if hud.isVisible {
+            hud.updateSelection(index: selectedIndex)
+        }
+    }
+
+    private func showHUDImmediatelyIfPending() {
+        guard sessionActive, !hud.isVisible, let mode = currentMode else { return }
+        pendingShowWorkItem?.cancel()
+        pendingShowWorkItem = nil
+        hud.show(mode: mode, items: items, selectedIndex: selectedIndex)
+    }
+
+    private func commitSelection() {
+        pendingShowWorkItem?.cancel()
+        pendingShowWorkItem = nil
+
+        let chosen = (selectedIndex >= 0 && selectedIndex < items.count) ? items[selectedIndex] : nil
+        sessionActive = false
+        currentMode = nil
+        items = []
+        hud.hide()
+
+        guard let chosen else { return }
+        tabProviderManager.activate(item: chosen, windowTracker: windowTracker)
+    }
+
+    private func cancelSession() {
+        pendingShowWorkItem?.cancel()
+        pendingShowWorkItem = nil
+        sessionActive = false
+        currentMode = nil
+        items = []
+        hud.hide()
+    }
+}
