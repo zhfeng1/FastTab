@@ -15,8 +15,13 @@ final class SwitcherHUD {
 
     private var rowViews: [HUDRowView] = []
     private var selectedIndex: Int = 0
+    private var hoveredIndex: Int?
+    private var lastMouseLocation: NSPoint = .zero
     private var globalClickMonitor: Any?
     private var localClickMonitor: Any?
+    private var globalMouseMoveMonitor: Any?
+    private var localMouseMoveMonitor: Any?
+    private var scrollObserver: NSObjectProtocol?
 
     private let panelWidth: CGFloat = 560
     private let rowHeight: CGFloat = 52
@@ -109,6 +114,16 @@ final class SwitcherHUD {
 
         listContainer.translatesAutoresizingMaskIntoConstraints = false
         scrollView.documentView = listContainer
+        scrollView.contentView.postsBoundsChangedNotifications = true
+        scrollObserver = NotificationCenter.default.addObserver(
+            forName: NSView.boundsDidChangeNotification,
+            object: scrollView.contentView,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self, self.panel.isVisible else { return }
+            self.lastMouseLocation = NSEvent.mouseLocation
+            self.setHovered(index: nil)
+        }
         rootContentView.addSubview(scrollView)
 
         NSLayoutConstraint.activate([
@@ -141,6 +156,8 @@ final class SwitcherHUD {
 
     func show(mode: SwitcherMode, items: [SwitcherItem], selectedIndex: Int) {
         self.selectedIndex = max(0, min(selectedIndex, max(0, items.count - 1)))
+        self.hoveredIndex = nil
+        self.lastMouseLocation = NSEvent.mouseLocation
         headerModeBadge.stringValue = mode.badgeText
         headerCountLabel.stringValue = "\(items.count) 项"
 
@@ -149,12 +166,14 @@ final class SwitcherHUD {
         updateSelectionVisuals(scrollToVisible: true)
 
         panel.orderFrontRegardless()
-        installOutsideClickMonitors()
+        installEventMonitors()
     }
 
     func updateSelection(index: Int) {
         guard !rowViews.isEmpty else { return }
         let clamped = max(0, min(index, rowViews.count - 1))
+        lastMouseLocation = NSEvent.mouseLocation
+        setHovered(index: nil)
         if clamped == selectedIndex { return }
         rowViews[selectedIndex].setSelected(false)
         selectedIndex = clamped
@@ -163,11 +182,51 @@ final class SwitcherHUD {
     }
 
     func hide() {
-        removeOutsideClickMonitors()
+        removeEventMonitors()
+        setHovered(index: nil)
         panel.orderOut(nil)
     }
 
-    private func installOutsideClickMonitors() {
+    private func setHovered(index: Int?) {
+        let validIndex = index.flatMap { ($0 >= 0 && $0 < rowViews.count) ? $0 : nil }
+        if hoveredIndex == validIndex { return }
+        if let prev = hoveredIndex, prev >= 0 && prev < rowViews.count {
+            rowViews[prev].setHovered(false)
+        }
+        hoveredIndex = validIndex
+        if let next = validIndex {
+            rowViews[next].setHovered(true)
+        }
+    }
+
+    private func handleRealMouseMoved() {
+        guard panel.isVisible else { return }
+        let loc = NSEvent.mouseLocation
+        guard abs(loc.x - lastMouseLocation.x) >= 1.5 || abs(loc.y - lastMouseLocation.y) >= 1.5 else {
+            return
+        }
+        lastMouseLocation = loc
+
+        guard panel.frame.contains(loc) else {
+            setHovered(index: nil)
+            return
+        }
+        let winPt = panel.convertPoint(fromScreen: loc)
+        let scrollPt = scrollView.convert(winPt, from: nil)
+        guard scrollView.bounds.contains(scrollPt) else {
+            setHovered(index: nil)
+            return
+        }
+        let listPt = listContainer.convert(winPt, from: nil)
+        let idx = Int(floor(listPt.y / rowHeight))
+        if idx >= 0 && idx < rowViews.count {
+            setHovered(index: idx)
+        } else {
+            setHovered(index: nil)
+        }
+    }
+
+    private func installEventMonitors() {
         if globalClickMonitor == nil {
             globalClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
                 guard let self, self.panel.isVisible else { return }
@@ -185,9 +244,20 @@ final class SwitcherHUD {
                 return event
             }
         }
+        if globalMouseMoveMonitor == nil {
+            globalMouseMoveMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved]) { [weak self] _ in
+                self?.handleRealMouseMoved()
+            }
+        }
+        if localMouseMoveMonitor == nil {
+            localMouseMoveMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved]) { [weak self] event in
+                self?.handleRealMouseMoved()
+                return event
+            }
+        }
     }
 
-    private func removeOutsideClickMonitors() {
+    private func removeEventMonitors() {
         if let m = globalClickMonitor {
             NSEvent.removeMonitor(m)
             globalClickMonitor = nil
@@ -195,6 +265,14 @@ final class SwitcherHUD {
         if let m = localClickMonitor {
             NSEvent.removeMonitor(m)
             localClickMonitor = nil
+        }
+        if let m = globalMouseMoveMonitor {
+            NSEvent.removeMonitor(m)
+            globalMouseMoveMonitor = nil
+        }
+        if let m = localMouseMoveMonitor {
+            NSEvent.removeMonitor(m)
+            localMouseMoveMonitor = nil
         }
     }
 
@@ -272,7 +350,6 @@ private final class HUDRowView: NSView {
     private let subtitleLabel = NSTextField(labelWithString: "")
     private let badgeLabel = NSTextField(labelWithString: "")
     private let activeDot = NSView()
-    private var trackingArea: NSTrackingArea?
     private var isSelectedRow: Bool = false
     private var isHoveredRow: Bool = false
 
@@ -358,6 +435,11 @@ private final class HUDRowView: NSView {
         refreshVisualStyle()
     }
 
+    func setHovered(_ hovered: Bool) {
+        isHoveredRow = hovered
+        refreshVisualStyle()
+    }
+
     private func refreshVisualStyle() {
         if isSelectedRow {
             layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.28).cgColor
@@ -378,31 +460,6 @@ private final class HUDRowView: NSView {
             titleLabel.textColor = .labelColor
             subtitleLabel.textColor = .secondaryLabelColor
         }
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let trackingArea {
-            removeTrackingArea(trackingArea)
-        }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeAlways],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        trackingArea = area
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-        isHoveredRow = true
-        refreshVisualStyle()
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        isHoveredRow = false
-        refreshVisualStyle()
     }
 
     override func mouseDown(with event: NSEvent) {
