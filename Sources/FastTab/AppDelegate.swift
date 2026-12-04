@@ -67,10 +67,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setupStatusBar()
         ensurePermissionsAndStart()
         FastLog.info("FastTab launched (axTrusted=\(AXIsProcessTrusted()), win=\(initialSettings.windowTrigger.rawValue), tab=\(initialSettings.tabTrigger.rawValue), delay=\(initialSettings.fastSwitchDelayMs)ms)")
-
-        if !AXIsProcessTrusted() {
-            openSettingsWindow()
-        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -270,6 +266,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            settingsWindowController.window?.orderBack(nil)
             NSWorkspace.shared.open(url)
         }
     }
