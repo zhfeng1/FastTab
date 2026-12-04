@@ -1,21 +1,202 @@
+<div align="center">
+
+<img src="assets/icon.png" alt="FastTab Icon" width="120" height="120" />
+
 # FastTab
 
-原生 Swift + AppKit 打造的极速 macOS 窗口与页签切换工具。
+**原生 Swift + AppKit 打造的极速 macOS 窗口与页签切换工具**
 
-## 功能特性
-- **`⌘ + Tab` / `⌘ + ⇧ + Tab`**：跨所有桌面 Space 按 MRU 顺序极速切换窗口（后台常驻索引，打开延迟 <5ms）。
-- **`⌥ + Tab` / `⌥ + ⇧ + Tab`**：切换当前窗口内页签，支持 **Chrome、ego-lite、IntelliJ IDEA（无插件 AX）** 及其他 Chromium / JetBrains 应用；非目标应用或单页签窗口自动降级为切换**同应用其他窗口**。
-- **80ms 极速盲切**：轻按即刻松手直接切到上一项，不闪浮层；按住超过 80ms 或连续按 Tab 弹出居中毛玻璃 HUD（应用图标 + 文字样式）。
-- **浮层快捷操作**：`↑↓` / 鼠标悬停选择、`W` 关闭选中窗口/页签、`Esc` 取消、`Enter` / 鼠标点击确认。
+*跨桌面 Space 的毫秒级窗口切换 · 浏览器与 JetBrains 无插件页签切换 · 零闪烁极速盲切*
 
-## 构建与运行
+<p>
+  <a href="https://github.com/zhfeng1/FastTab/releases/latest">
+    <img src="https://img.shields.io/github/v/release/zhfeng1/FastTab?style=flat-square&color=0A84FF&label=Release" alt="Latest Release" />
+  </a>
+  <img src="https://img.shields.io/badge/macOS-13.0%2B-111111?style=flat-square&logo=apple&logoColor=white" alt="macOS 13+" />
+  <img src="https://img.shields.io/badge/Swift-5.10%2B-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift 5.10+" />
+  <img src="https://img.shields.io/badge/Dependencies-Zero-34C759?style=flat-square" alt="Zero Dependencies" />
+  <img src="https://img.shields.io/badge/Arch-Apple%20Silicon%20%7C%20Source%20Intel-5856D6?style=flat-square" alt="Architecture" />
+</p>
+
+[下载安装](#-下载与安装) · [核心特性](#-核心特性) · [快捷键指南](#-快捷键指南) · [支持应用](#-页签切换支持矩阵) · [权限配置](#-首次权限配置) · [技术架构](#-技术架构) · [常见问题](#-常见问题)
+
+</div>
+
+---
+
+## ✨ 为什么做 FastTab？
+
+macOS 原生的 `⌘ + Tab` 只能按「应用」维度切换，跨桌面 Space 找具体窗口效率偏低；而在浏览器和 IDE 中高频往返于最近两个页签时，又往往需要记忆多套完全不同的快捷键。
+
+**FastTab** 用纯原生 **Swift + AppKit + CGEventTap** 重新梳理了日常高频切换链路：
+- 用 **`⌘ + Tab`** 以 **窗口** 为粒度跨所有 Space 按 MRU（最近使用）顺序极速切换；
+- 用 **`⌥ + Tab`** 以 **页签** 为粒度在当前窗口内按 MRU 顺序极速切换，非页签应用自动降级为切换同应用其他窗口；
+- 轻按即刻松手直接盲切，连浮层都不闪一下。
+
+---
+
+## 🚀 核心特性
+
+- **⚡ 亚 5ms 响应的窗口索引**：后台通过 `AXObserver`、`NSWorkspace` 与增量同步常驻维护全桌面 Space 窗口 MRU 列表，触发热键直接读取内存热缓存，告别卡顿。
+- **🗂️ 同窗口页签切换 + 智能降级**：`⌥ + Tab` 原生支持主流 Chromium 浏览器（进程内预编译 AppleScript）与 JetBrains 全家桶（无插件 Accessibility 树解析）；遇到普通应用或单页签窗口时自动切换同应用其他窗口。
+- **💨 极速盲切（默认 `150 ms`，`0–400 ms` 可调）**：轻按并立即松开修饰键直接切回上一项，零视觉打扰；按住超过阈值或连续按 `Tab` 立即呈现居中毛玻璃 HUD。
+- **🎯 防误触的克制交互**：居中毛玻璃浮层支持方向键导航、`W` 原地关闭窗口/页签、`Enter` / `Space` 确认、鼠标**仅点击切换**（不劫持悬停）、`Esc` 或点击外部取消。
+- **🪶 纯原生零依赖**：无 Electron、无任何第三方 Swift Package，核心可执行文件约 500 KB，以 `LSUIElement` 轻驻菜单栏，被动观测 `⌘ + W` / `⌘ + Q` 即时清理失效缓存。
+- **🩺 内置诊断与可观测性**：菜单栏实时显示辅助功能授权与监听状态，内置「3 秒后诊断前台窗口页签（自动复制报告）」与一键查看 `FastTab.log` 性能日志。
+
+---
+
+## ⌨️ 快捷键指南
+
+### 触发切换
+
+| 快捷键 | 行为说明 |
+| :--- | :--- |
+| <kbd>⌘</kbd> + <kbd>Tab</kbd> | 跨所有桌面 Space 按 MRU 顺序切换窗口（向前） |
+| <kbd>⌘</kbd> + <kbd>⇧</kbd> + <kbd>Tab</kbd> | 跨所有桌面 Space 反向切换窗口 |
+| <kbd>⌥</kbd> + <kbd>Tab</kbd> | 切换当前窗口内页签（非页签/单页签窗口自动降级为同应用其他窗口） |
+| <kbd>⌥</kbd> + <kbd>⇧</kbd> + <kbd>Tab</kbd> | 反向切换当前窗口内页签 / 同应用窗口 |
+
+### HUD 浮层操作
+
+| 快捷键 / 操作 | 行为说明 |
+| :--- | :--- |
+| 松开 <kbd>⌘</kbd> / <kbd>⌥</kbd> | 立即提交并切换到当前选中项 |
+| <kbd>↑</kbd> <kbd>↓</kbd> <kbd>←</kbd> <kbd>→</kbd> | 在浮层列表中上下/左右移动选中项 |
+| <kbd>⌘</kbd> + <kbd>`</kbd> | `⌘ + Tab` 会话中反向步进 |
+| <kbd>W</kbd> | 直接关闭当前选中的窗口或页签，并原地刷新列表 |
+| <kbd>Enter</kbd> / <kbd>Space</kbd> / **鼠标点击** | 确认并切换到选中项 |
+| <kbd>Esc</kbd> / **点击浮层外部** | 取消本次切换 |
+| <kbd>⌘</kbd> + <kbd>,</kbd> | 关闭浮层并打开「FastTab 偏好设置」 |
+
+---
+
+## 🧩 页签切换支持矩阵
+
+| 类型 | 支持的应用 | 实现机制 |
+| :--- | :--- | :--- |
+| **Chromium 浏览器** | Google Chrome（含 Canary / Beta）、Brave、Microsoft Edge、Vivaldi、ego-lite / ego | 进程内预编译 AppleScript + 后台预热缓存 |
+| **JetBrains IDE** | IntelliJ IDEA、WebStorm、PyCharm、GoLand、CLion、Rider 等全部 `com.jetbrains.*` | 无插件 Accessibility (AX) 树智能评分识别 |
+| **其他所有应用** | Finder、Terminal、VS Code、微信、预览等任意 macOS 应用 | 自动降级为同应用多窗口 MRU 切换 |
+
+---
+
+## 📦 下载与安装
+
+### 方式一：直接下载预编译版本（推荐 · Apple Silicon）
+
+1. 前往 [**Releases 页面**](https://github.com/zhfeng1/FastTab/releases/latest) 下载最新版本的 `FastTab-v*-macos-arm64.zip`。
+2. 解压后将 `FastTab.app` 拖入 `/Applications`（应用程序）文件夹。
+3. 由于发行包使用本地 **ad-hoc 签名**（未经过 Apple 公证），首次从浏览器下载打开前请在终端移除隔离属性：
+   ```bash
+   xattr -cr /Applications/FastTab.app
+   open /Applications/FastTab.app
+   ```
+
+### 方式二：从源码本地构建（Apple Silicon & Intel 均适用）
+
+环境要求：**macOS 13.0+**，已安装 Xcode Command Line Tools（Swift 5.10+）。
+
 ```bash
+git clone https://github.com/zhfeng1/FastTab.git
+cd FastTab
 chmod +x scripts/build_app.sh
 ./scripts/build_app.sh
 open dist/FastTab.app
 ```
 
-## 首次权限配置
-1. **辅助功能**（必需）：系统设置 → 隐私与安全性 → 辅助功能 → 勾选 `FastTab`。授权后软件会自动启动监听，无需重启。
-2. **自动化**（Chrome / ego-lite 首次按 `⌥ + Tab` 时系统自动弹窗）：点击「允许」即可。
-3. **屏幕录制**（可选）：若跨桌面 Space 的未访问窗口需要显示标题，可按需开启。
+> 构建产物位于 `dist/FastTab.app`，如需常驻使用，直接拖入 `/Applications` 即可。
+
+---
+
+## 🔐 首次权限配置
+
+首次启动时若尚未授权，FastTab 会自动弹出偏好设置窗口并引导授权：
+
+1. **辅助功能（必需）**
+   - 路径：**系统设置 → 隐私与安全性 → 辅助功能** → 勾选 `FastTab`。
+   - 授权后 FastTab 会通过定时检测**自动启动热键监听**，无需手动重启应用。
+2. **自动化（按需触发）**
+   - 首次在 Chrome / Brave / Edge / ego-lite 等浏览器中按下 `⌥ + Tab` 时，系统会自动弹窗请求 Apple Events 权限，点击「**允许**」即可。
+3. **屏幕录制（可选）**
+   - 仅用于获取跨桌面 Space 中尚未访问窗口的完整标题；不开启也不影响核心切换。
+
+---
+
+## ⚙️ 偏好设置与诊断工具
+
+点击菜单栏图标（`macwindow.on.rectangle`）或在浮层打开时按 <kbd>⌘</kbd> + <kbd>,</kbd> 可进入设置面板：
+
+- **独立开关**：按需分别启用 / 关闭 `⌘ + Tab` 窗口切换与 `⌥ + Tab` 页签切换。
+- **极速盲切延迟滑块**：支持 `0 ms`（立即显示浮层）至 `400 ms` 以 `10 ms` 为步进自由微调，默认 `150 ms`。
+- **3 秒后诊断前台窗口页签**：点击后切到目标浏览器或 IDE，3 秒后自动输出当前窗口的页签抓取诊断报告并复制到剪贴板。
+- **性能日志**：一键打开 `FastTab.log`，记录每次触发延迟、窗口命中数与事件监听状态。
+
+---
+
+## 🏗️ 技术架构
+
+```mermaid
+flowchart LR
+    Tap["HotkeyManager<br/>CGEventTap (headInsert)"] --> Ctrl["SwitcherController<br/>状态机 · 盲切延迟"]
+    Ctrl --> Win["WindowTracker<br/>MRU 索引 · AXObserver"]
+    Ctrl --> Tab["TabProviderManager<br/>页签缓存 · 降级调度"]
+    Win --> API["PrivateAPIs<br/>SkyLight / SLPS 跨 Space 聚焦"]
+    Tab --> Chrome["Chromium Provider<br/>编译态 AppleScript"]
+    Tab --> JB["JetBrains Provider<br/>无插件 AX 树解析"]
+    Ctrl --> HUD["SwitcherHUD<br/>居中毛玻璃浮层"]
+```
+
+<details>
+<summary>📂 源码模块一览（<code>Sources/FastTab/</code>）</summary>
+
+| 文件 | 职责 |
+| :--- | :--- |
+| `main.swift` / `AppDelegate.swift` | 应用入口、菜单栏 UI、权限轮询与偏好持久化 |
+| `HotkeyManager.swift` | 零阻塞 `CGEventTap` 热键拦截与外部关闭事件观测 |
+| `SwitcherController.swift` | 会话状态机、盲切延迟调度、页签与同应用降级协调 |
+| `WindowTracker.swift` | 跨 Space 窗口 MRU 索引、`AXObserver` 与后台增量同步 |
+| `TabProviders.swift` | Chromium AppleScript 与 JetBrains AX 页签发现/激活/关闭 |
+| `PrivateAPIs.swift` | SkyLight / `SLPSSetFrontProcessWithOptions` 跨空间聚焦封装 |
+| `SwitcherHUD.swift` | 原生 AppKit 居中毛玻璃浮层与键盘/点击交互 |
+| `SettingsWindowController.swift` | 原生偏好设置窗口与权限状态卡片 |
+| `Models.swift` / `FastLog.swift` | 核心领域模型与异步后台性能日志 |
+
+</details>
+
+---
+
+## ❓ 常见问题
+
+<details>
+<summary><strong>打开下载的 FastTab.app 提示“已损坏”或“无法验证开发者”？</strong></summary>
+
+FastTab 发行包采用本地 ad-hoc 签名，未购买 Apple Developer 证书公证。运行以下命令清除 macOS 隔离属性后即可正常打开：
+```bash
+xattr -cr /Applications/FastTab.app
+```
+如果仍介意签名，也可直接通过上方的「从源码本地构建」在本机编译运行。
+
+</details>
+
+<details>
+<summary><strong>更新版本或重新编译后快捷键失效了怎么办？</strong></summary>
+
+由于 ad-hoc 签名每次重新编译都会变更二进制哈希，macOS 辅助功能可能仍绑定旧版签名。只需在 **系统设置 → 隐私与安全性 → 辅助功能** 中先选中 `FastTab` 点减号（`-`）移除，再重新添加即可。
+
+</details>
+
+<details>
+<summary><strong>IntelliJ IDEA / JetBrains IDE 的页签切换需要装插件吗？</strong></summary>
+
+不需要。FastTab 通过 macOS Accessibility 树自动定位编辑器标签栏并结合窗口标题与文件后缀打分，零插件即可支持 JetBrains 全系 IDE 的页签切换与关闭。
+
+</details>
+
+---
+
+<div align="center">
+
+<sub>Built with pure Swift & AppKit for speed.</sub>
+
+</div>
