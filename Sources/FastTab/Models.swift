@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Carbon
 
 enum SwitcherMode: Equatable {
     case windows
@@ -30,6 +31,17 @@ enum SwitcherMode: Equatable {
 enum ModifierKind: Equatable {
     case command
     case option
+    case control
+    case shift
+
+    var doubleTapTrigger: SwitchTrigger {
+        switch self {
+        case .command: return .doubleCommand
+        case .option: return .doubleOption
+        case .control: return .doubleControl
+        case .shift: return .doubleShift
+        }
+    }
 }
 
 enum SwitchTrigger: String, CaseIterable {
@@ -37,7 +49,17 @@ enum SwitchTrigger: String, CaseIterable {
     case optionTab = "optionTab"
     case doubleCommand = "doubleCommand"
     case doubleOption = "doubleOption"
+    case doubleControl = "doubleControl"
+    case doubleShift = "doubleShift"
     case disabled = "disabled"
+
+    static let allChoices: [SwitchTrigger] = [
+        .commandTab, .optionTab, .doubleCommand, .doubleOption, .doubleControl, .doubleShift, .disabled
+    ]
+
+    static let doubleTapChoices: [SwitchTrigger] = [
+        .doubleCommand, .doubleOption, .doubleControl, .doubleShift, .disabled
+    ]
 
     var displayName: String {
         switch self {
@@ -45,6 +67,8 @@ enum SwitchTrigger: String, CaseIterable {
         case .optionTab: return "⌥ + Tab"
         case .doubleCommand: return "双击 ⌘"
         case .doubleOption: return "双击 ⌥"
+        case .doubleControl: return "双击 ⌃"
+        case .doubleShift: return "双击 ⇧"
         case .disabled: return "关闭"
         }
     }
@@ -53,18 +77,92 @@ enum SwitchTrigger: String, CaseIterable {
         switch self {
         case .commandTab: return .command
         case .optionTab: return .option
-        case .doubleCommand, .doubleOption, .disabled: return nil
+        case .doubleCommand, .doubleOption, .doubleControl, .doubleShift, .disabled: return nil
         }
     }
 
     var isDoubleTap: Bool {
-        self == .doubleCommand || self == .doubleOption
+        switch self {
+        case .doubleCommand, .doubleOption, .doubleControl, .doubleShift:
+            return true
+        case .commandTab, .optionTab, .disabled:
+            return false
+        }
     }
 }
 
 enum SwitchActionKind: Equatable {
     case windows
     case tabs
+    case launcher
+}
+
+struct QuickLaunchBinding: Codable, Equatable {
+    var key: String              // Single uppercase key: "A"..."Z" or "0"..."9"
+    var appName: String
+    var bundleIdentifier: String
+    var appPath: String
+}
+
+enum QuickLaunchKey {
+    static let allKeys: [String] = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789").map { String($0) }
+
+    private static let keyCodeToChar: [Int64: String] = [
+        Int64(kVK_ANSI_A): "A",
+        Int64(kVK_ANSI_B): "B",
+        Int64(kVK_ANSI_C): "C",
+        Int64(kVK_ANSI_D): "D",
+        Int64(kVK_ANSI_E): "E",
+        Int64(kVK_ANSI_F): "F",
+        Int64(kVK_ANSI_G): "G",
+        Int64(kVK_ANSI_H): "H",
+        Int64(kVK_ANSI_I): "I",
+        Int64(kVK_ANSI_J): "J",
+        Int64(kVK_ANSI_K): "K",
+        Int64(kVK_ANSI_L): "L",
+        Int64(kVK_ANSI_M): "M",
+        Int64(kVK_ANSI_N): "N",
+        Int64(kVK_ANSI_O): "O",
+        Int64(kVK_ANSI_P): "P",
+        Int64(kVK_ANSI_Q): "Q",
+        Int64(kVK_ANSI_R): "R",
+        Int64(kVK_ANSI_S): "S",
+        Int64(kVK_ANSI_T): "T",
+        Int64(kVK_ANSI_U): "U",
+        Int64(kVK_ANSI_V): "V",
+        Int64(kVK_ANSI_W): "W",
+        Int64(kVK_ANSI_X): "X",
+        Int64(kVK_ANSI_Y): "Y",
+        Int64(kVK_ANSI_Z): "Z",
+        Int64(kVK_ANSI_0): "0",
+        Int64(kVK_ANSI_1): "1",
+        Int64(kVK_ANSI_2): "2",
+        Int64(kVK_ANSI_3): "3",
+        Int64(kVK_ANSI_4): "4",
+        Int64(kVK_ANSI_5): "5",
+        Int64(kVK_ANSI_6): "6",
+        Int64(kVK_ANSI_7): "7",
+        Int64(kVK_ANSI_8): "8",
+        Int64(kVK_ANSI_9): "9",
+        Int64(kVK_ANSI_Keypad0): "0",
+        Int64(kVK_ANSI_Keypad1): "1",
+        Int64(kVK_ANSI_Keypad2): "2",
+        Int64(kVK_ANSI_Keypad3): "3",
+        Int64(kVK_ANSI_Keypad4): "4",
+        Int64(kVK_ANSI_Keypad5): "5",
+        Int64(kVK_ANSI_Keypad6): "6",
+        Int64(kVK_ANSI_Keypad7): "7",
+        Int64(kVK_ANSI_Keypad8): "8",
+        Int64(kVK_ANSI_Keypad9): "9"
+    ]
+
+    static func keyString(forKeyCode keyCode: Int64) -> String? {
+        keyCodeToChar[keyCode]
+    }
+
+    static func sortOrder(_ key: String) -> Int {
+        allKeys.firstIndex(of: key.uppercased()) ?? Int.max
+    }
 }
 
 struct WindowInfo {
@@ -86,8 +184,8 @@ struct WindowInfo {
 
 enum TabItemBackend {
     case chromiumAppleScript(appName: String, bundleIdentifier: String, windowIndex: Int, tabIndex: Int, url: String)
-    case jetBrainsAX(pid: pid_t, element: AXUIElement)
-    case nativeWindowAX(pid: pid_t, windowKey: String, element: AXUIElement)
+    case jetBrainsAX(pid: pid_t, windowID: CGWindowID, windowElement: AXUIElement?, element: AXUIElement?)
+    case nativeWindowAX(pid: pid_t, windowKey: String, windowID: CGWindowID, windowElement: AXUIElement?, element: AXUIElement?)
     case fallbackWindow(WindowInfo)
 }
 

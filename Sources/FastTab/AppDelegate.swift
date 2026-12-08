@@ -15,37 +15,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let kEnableOptTabLegacy = "fasttab.enableOptionTab"
     private let kWindowTrigger = "fasttab.windowTrigger"
     private let kTabTrigger = "fasttab.tabTrigger"
+    private let kLauncherTrigger = "fasttab.launcherTrigger"
+    private let kQuickLaunchBindings = "fasttab.quickLaunchBindings"
+    private let kMergeSameAppWindowTabs = "fasttab.mergeSameAppWindowTabs"
     private let kFastSwitchDelay = "fasttab.fastSwitchDelayMs.v2"
 
-    private let triggerChoices: [SwitchTrigger] = [.commandTab, .optionTab, .doubleCommand, .doubleOption, .disabled]
+    private let triggerChoices = SwitchTrigger.allChoices
+    private let doubleTapChoices = SwitchTrigger.doubleTapChoices
 
     private var permissionMenuItem: NSMenuItem!
     private var windowTriggerMenuItem: NSMenuItem!
     private var tabTriggerMenuItem: NSMenuItem!
+    private var launcherTriggerMenuItem: NSMenuItem!
+    private var mergeTabsMenuItem: NSMenuItem!
     private var fastSwitchMenuItem: NSMenuItem!
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         UserDefaults.standard.register(defaults: [
-            kFastSwitchDelay: 150
+            kFastSwitchDelay: 150,
+            kMergeSameAppWindowTabs: true
         ])
 
         let initialSettings = loadSettings()
 
         windowTracker = WindowTracker()
         tabProviderManager = TabProviderManager()
+        tabProviderManager.mergeAllWindows = initialSettings.mergeSameAppWindowTabs
         switcherController = SwitcherController(
             windowTracker: windowTracker,
             tabProviderManager: tabProviderManager
         )
         switcherController.fastSwitchDelayMs = initialSettings.fastSwitchDelayMs
+        switcherController.quickLaunchBindings = initialSettings.quickLaunchBindings
         switcherController.onOpenSettings = { [weak self] in
             self?.openSettingsWindow()
+        }
+        switcherController.onOpenQuickLaunchSettings = { [weak self] in
+            self?.openQuickLaunchSettingsWindow()
         }
 
         hotkeyManager = HotkeyManager()
         hotkeyManager.delegate = switcherController
         hotkeyManager.windowTrigger = initialSettings.windowTrigger
         hotkeyManager.tabTrigger = initialSettings.tabTrigger
+        hotkeyManager.launcherTrigger = initialSettings.launcherTrigger
 
         settingsWindowController = SettingsWindowController(settings: initialSettings)
         settingsWindowController.onSettingsChanged = { [weak self] updated in
@@ -66,7 +79,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         setupStatusBar()
         ensurePermissionsAndStart()
-        FastLog.info("FastTab launched (axTrusted=\(AXIsProcessTrusted()), win=\(initialSettings.windowTrigger.rawValue), tab=\(initialSettings.tabTrigger.rawValue), delay=\(initialSettings.fastSwitchDelayMs)ms)")
+        FastLog.info("FastTab launched (axTrusted=\(AXIsProcessTrusted()), win=\(initialSettings.windowTrigger.rawValue), tab=\(initialSettings.tabTrigger.rawValue), launcher=\(initialSettings.launcherTrigger.rawValue), bindings=\(initialSettings.quickLaunchBindings.count), delay=\(initialSettings.fastSwitchDelayMs)ms)")
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -102,26 +115,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             tabTrigger = .optionTab
         }
 
+        let launcherTrigger: SwitchTrigger
+        if let raw = defaults.string(forKey: kLauncherTrigger),
+           let parsed = SwitchTrigger(rawValue: raw),
+           (parsed.isDoubleTap || parsed == .disabled) {
+            launcherTrigger = parsed
+        } else {
+            // Default to an unused double-tap trigger so Quick Launch works out of the box without conflict
+            let preferredOrder: [SwitchTrigger] = [.doubleOption, .doubleCommand, .doubleControl, .doubleShift]
+            launcherTrigger = preferredOrder.first(where: { $0 != windowTrigger && $0 != tabTrigger }) ?? .disabled
+        }
+
+        var quickLaunchBindings: [QuickLaunchBinding] = []
+        if let data = defaults.data(forKey: kQuickLaunchBindings),
+           let decoded = try? JSONDecoder().decode([QuickLaunchBinding].self, from: data) {
+            quickLaunchBindings = decoded.sorted { QuickLaunchKey.sortOrder($0.key) < QuickLaunchKey.sortOrder($1.key) }
+        }
+
         return FastTabSettings(
             windowTrigger: windowTrigger,
             tabTrigger: tabTrigger,
+            launcherTrigger: launcherTrigger,
+            quickLaunchBindings: quickLaunchBindings,
+            mergeSameAppWindowTabs: defaults.bool(forKey: kMergeSameAppWindowTabs),
             fastSwitchDelayMs: defaults.integer(forKey: kFastSwitchDelay)
         )
     }
 
     private func applySettings(_ s: FastTabSettings) {
-        UserDefaults.standard.set(s.windowTrigger.rawValue, forKey: kWindowTrigger)
-        UserDefaults.standard.set(s.tabTrigger.rawValue, forKey: kTabTrigger)
-        UserDefaults.standard.set(s.fastSwitchDelayMs, forKey: kFastSwitchDelay)
+        var normalized = s
+        if !normalized.launcherTrigger.isDoubleTap && normalized.launcherTrigger != .disabled {
+            normalized.launcherTrigger = .disabled
+        }
+        normalized.quickLaunchBindings.sort { QuickLaunchKey.sortOrder($0.key) < QuickLaunchKey.sortOrder($1.key) }
 
-        hotkeyManager.windowTrigger = s.windowTrigger
-        hotkeyManager.tabTrigger = s.tabTrigger
-        switcherController.fastSwitchDelayMs = s.fastSwitchDelayMs
+        UserDefaults.standard.set(normalized.windowTrigger.rawValue, forKey: kWindowTrigger)
+        UserDefaults.standard.set(normalized.tabTrigger.rawValue, forKey: kTabTrigger)
+        UserDefaults.standard.set(normalized.launcherTrigger.rawValue, forKey: kLauncherTrigger)
+        UserDefaults.standard.set(normalized.mergeSameAppWindowTabs, forKey: kMergeSameAppWindowTabs)
+        UserDefaults.standard.set(normalized.fastSwitchDelayMs, forKey: kFastSwitchDelay)
+        if let encoded = try? JSONEncoder().encode(normalized.quickLaunchBindings) {
+            UserDefaults.standard.set(encoded, forKey: kQuickLaunchBindings)
+        }
 
-        refreshTriggerMenus(settings: s)
-        fastSwitchMenuItem?.title = "极速盲切延迟（当前 \(s.fastSwitchDelayMs)ms）"
-        fastSwitchMenuItem?.state = s.fastSwitchDelayMs > 0 ? .on : .off
-        settingsWindowController?.update(settings: s)
+        hotkeyManager.windowTrigger = normalized.windowTrigger
+        hotkeyManager.tabTrigger = normalized.tabTrigger
+        hotkeyManager.launcherTrigger = normalized.launcherTrigger
+        tabProviderManager.mergeAllWindows = normalized.mergeSameAppWindowTabs
+        switcherController.fastSwitchDelayMs = normalized.fastSwitchDelayMs
+        switcherController.quickLaunchBindings = normalized.quickLaunchBindings
+
+        refreshTriggerMenus(settings: normalized)
+        mergeTabsMenuItem?.state = normalized.mergeSameAppWindowTabs ? .on : .off
+        fastSwitchMenuItem?.title = "极速盲切延迟（当前 \(normalized.fastSwitchDelayMs)ms）"
+        fastSwitchMenuItem?.state = normalized.fastSwitchDelayMs > 0 ? .on : .off
+        settingsWindowController?.update(settings: normalized)
     }
 
     private func refreshTriggerMenus(settings s: FastTabSettings) {
@@ -135,6 +183,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let sub = tabTriggerMenuItem?.submenu {
             for item in sub.items {
                 item.state = (item.representedObject as? String) == s.tabTrigger.rawValue ? .on : .off
+            }
+        }
+        launcherTriggerMenuItem?.title = "快速启动应用：\(s.launcherTrigger.displayName)"
+        if let sub = launcherTriggerMenuItem?.submenu {
+            for item in sub.items {
+                item.state = (item.representedObject as? String) == s.launcherTrigger.rawValue ? .on : .off
             }
         }
     }
@@ -168,14 +222,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(.separator())
 
         windowTriggerMenuItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-        windowTriggerMenuItem.submenu = makeTriggerSubmenu(action: #selector(selectWindowTriggerFromMenu(_:)))
+        windowTriggerMenuItem.submenu = makeTriggerSubmenu(choices: triggerChoices, action: #selector(selectWindowTriggerFromMenu(_:)))
         menu.addItem(windowTriggerMenuItem)
 
         tabTriggerMenuItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-        tabTriggerMenuItem.submenu = makeTriggerSubmenu(action: #selector(selectTabTriggerFromMenu(_:)))
+        tabTriggerMenuItem.submenu = makeTriggerSubmenu(choices: triggerChoices, action: #selector(selectTabTriggerFromMenu(_:)))
         menu.addItem(tabTriggerMenuItem)
 
+        launcherTriggerMenuItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        launcherTriggerMenuItem.submenu = makeTriggerSubmenu(choices: doubleTapChoices, action: #selector(selectLauncherTriggerFromMenu(_:)))
+        menu.addItem(launcherTriggerMenuItem)
+
         refreshTriggerMenus(settings: loadSettings())
+
+        mergeTabsMenuItem = NSMenuItem(title: "跨窗口合并同应用页签", action: #selector(toggleMergeSameAppWindowTabs), keyEquivalent: "")
+        mergeTabsMenuItem.target = self
+        mergeTabsMenuItem.state = tabProviderManager.mergeAllWindows ? .on : .off
+        menu.addItem(mergeTabsMenuItem)
 
         let delay = switcherController.fastSwitchDelayMs
         fastSwitchMenuItem = NSMenuItem(title: "极速盲切延迟（当前 \(delay)ms）", action: #selector(toggleFastSwitch), keyEquivalent: "")
@@ -256,7 +319,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func openSettingsWindow() {
         updatePermissionStatusUI()
-        settingsWindowController.showAndFocus()
+        settingsWindowController.showAndFocus(tab: .general)
+    }
+
+    @objc private func openQuickLaunchSettingsWindow() {
+        updatePermissionStatusUI()
+        settingsWindowController.showAndFocus(tab: .quickLaunch)
     }
 
     @objc private func openAccessibilitySettings() {
@@ -271,9 +339,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func makeTriggerSubmenu(action: Selector) -> NSMenu {
+    private func makeTriggerSubmenu(choices: [SwitchTrigger], action: Selector) -> NSMenu {
         let submenu = NSMenu()
-        for choice in triggerChoices {
+        for choice in choices {
             let item = NSMenuItem(title: choice.displayName, action: action, keyEquivalent: "")
             item.target = self
             item.representedObject = choice.rawValue
@@ -286,11 +354,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let raw = sender.representedObject as? String,
               let selected = SwitchTrigger(rawValue: raw) else { return }
         var s = loadSettings()
-        let previous = s.windowTrigger
-        s.windowTrigger = selected
-        if selected != .disabled && s.tabTrigger == selected {
-            s.tabTrigger = previous
-        }
+        s.setWindowTrigger(selected)
         applySettings(s)
     }
 
@@ -298,11 +362,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let raw = sender.representedObject as? String,
               let selected = SwitchTrigger(rawValue: raw) else { return }
         var s = loadSettings()
-        let previous = s.tabTrigger
-        s.tabTrigger = selected
-        if selected != .disabled && s.windowTrigger == selected {
-            s.windowTrigger = previous
-        }
+        s.setTabTrigger(selected)
+        applySettings(s)
+    }
+
+    @objc private func selectLauncherTriggerFromMenu(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let selected = SwitchTrigger(rawValue: raw) else { return }
+        var s = loadSettings()
+        s.setLauncherTrigger(selected)
+        applySettings(s)
+    }
+
+    @objc private func toggleMergeSameAppWindowTabs() {
+        var s = loadSettings()
+        s.mergeSameAppWindowTabs.toggle()
         applySettings(s)
     }
 

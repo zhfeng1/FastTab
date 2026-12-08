@@ -7,6 +7,15 @@ final class TabProviderManager {
     private let jetBrainsProvider = JetBrainsAXTabProvider()
     private let nativeWindowProvider = NativeWindowAXTabProvider()
 
+    /// When true, aggregates tabs across all windows of the frontmost app instead of only the focused window.
+    var mergeAllWindows: Bool = true {
+        didSet {
+            if mergeAllWindows != oldValue {
+                invalidateAllCaches()
+            }
+        }
+    }
+
     private let mruLock = NSLock()
     /// Keyed by "bundleID:windowKey" -> ordered list of tab keys (most recent first)
     private var tabMRUByWindow: [String: [String]] = [:]
@@ -42,39 +51,42 @@ final class TabProviderManager {
         let appName = app.localizedName ?? bundleID
 
         if browserProvider.supports(bundleIdentifier: bundleID) {
-            guard let snapshot = browserProvider.fetchFrontWindowTabs(
+            guard let snapshot = browserProvider.fetchTabs(
                 bundleID: bundleID,
                 appName: appName,
                 icon: app.icon,
-                preferCache: preferCache
+                preferCache: preferCache,
+                mergeAllWindows: mergeAllWindows
             ), !snapshot.items.isEmpty else {
                 return nil
             }
             return applyMRU(
                 items: snapshot.items,
-                windowKey: "\(bundleID):front",
+                windowKey: snapshot.windowKey ?? "\(bundleID):front",
                 activeID: snapshot.activeItemID
             )
         }
 
         if jetBrainsProvider.supports(bundleIdentifier: bundleID) {
-            guard let snapshot = jetBrainsProvider.fetchFocusedWindowTabs(
+            guard let snapshot = jetBrainsProvider.fetchTabs(
                 app: app,
-                preferCache: preferCache
+                preferCache: preferCache,
+                mergeAllWindows: mergeAllWindows
             ), !snapshot.items.isEmpty else {
                 return nil
             }
             return applyMRU(
                 items: snapshot.items,
-                windowKey: "\(bundleID):\(snapshot.windowID)",
+                windowKey: snapshot.windowKey ?? "\(bundleID):\(snapshot.windowID)",
                 activeID: snapshot.activeItemID
             )
         }
 
         if nativeWindowProvider.supports(bundleIdentifier: bundleID) {
-            guard let snapshot = nativeWindowProvider.fetchFocusedWindowTabs(
+            guard let snapshot = nativeWindowProvider.fetchTabs(
                 app: app,
-                preferCache: preferCache
+                preferCache: preferCache,
+                mergeAllWindows: mergeAllWindows
             ), snapshot.items.count >= 2 else {
                 return nil
             }
@@ -107,17 +119,19 @@ final class TabProviderManager {
         case .tab(let backend):
             switch backend {
             case .chromiumAppleScript(_, let bundleID, let windowIndex, let tabIndex, _):
-                recordMRUSelection(windowKey: "\(bundleID):front", itemID: item.id)
+                let mruKey = mergeAllWindows ? "\(bundleID):all" : "\(bundleID):front"
+                recordMRUSelection(windowKey: mruKey, itemID: item.id)
                 browserProvider.activateTab(bundleID: bundleID, windowIndex: windowIndex, tabIndex: tabIndex)
-            case .jetBrainsAX(let pid, let element):
+            case .jetBrainsAX(let pid, let windowID, let windowElement, let element):
                 if let app = NSRunningApplication(processIdentifier: pid), let bid = app.bundleIdentifier {
-                    let wid = jetBrainsProvider.cachedFocusedWindowID(for: pid)
-                    recordMRUSelection(windowKey: "\(bid):\(wid)", itemID: item.id)
+                    let wid = windowID != 0 ? windowID : jetBrainsProvider.cachedFocusedWindowID(for: pid)
+                    let mruKey = mergeAllWindows ? "\(bid):all" : "\(bid):\(wid)"
+                    recordMRUSelection(windowKey: mruKey, itemID: item.id)
                 }
-                jetBrainsProvider.activateTab(pid: pid, element: element)
-            case .nativeWindowAX(let pid, let windowKey, let element):
+                jetBrainsProvider.activateTab(pid: pid, windowID: windowID, windowElement: windowElement, element: element)
+            case .nativeWindowAX(let pid, let windowKey, let windowID, let windowElement, let element):
                 recordMRUSelection(windowKey: windowKey, itemID: item.id)
-                nativeWindowProvider.activateTab(pid: pid, element: element)
+                nativeWindowProvider.activateTab(pid: pid, windowID: windowID, windowElement: windowElement, element: element)
             case .fallbackWindow(let win):
                 windowTracker.focus(window: win)
             }
@@ -133,10 +147,10 @@ final class TabProviderManager {
             switch backend {
             case .chromiumAppleScript(_, let bundleID, let windowIndex, let tabIndex, _):
                 browserProvider.closeTab(bundleID: bundleID, windowIndex: windowIndex, tabIndex: tabIndex)
-            case .jetBrainsAX(_, let element):
-                jetBrainsProvider.closeTab(element: element)
-            case .nativeWindowAX(let pid, _, let element):
-                nativeWindowProvider.closeTab(pid: pid, element: element)
+            case .jetBrainsAX(let pid, let windowID, let windowElement, let element):
+                jetBrainsProvider.closeTab(pid: pid, windowID: windowID, windowElement: windowElement, element: element)
+            case .nativeWindowAX(let pid, _, let windowID, let windowElement, let element):
+                nativeWindowProvider.closeTab(pid: pid, windowID: windowID, windowElement: windowElement, element: element)
             case .fallbackWindow(let win):
                 windowTracker.close(window: win)
             }
@@ -159,9 +173,9 @@ final class TabProviderManager {
 
         if browserProvider.supports(bundleIdentifier: bid) {
             let start = CFAbsoluteTimeGetCurrent()
-            let snap = browserProvider.fetchFrontWindowTabs(bundleID: bid, appName: name, icon: nil, preferCache: false)
+            let snap = browserProvider.fetchTabs(bundleID: bid, appName: name, icon: nil, preferCache: false, mergeAllWindows: mergeAllWindows)
             let ms = Int((CFAbsoluteTimeGetCurrent() - start) * 1000)
-            lines.append("Provider: ChromiumAppleScript (\(ms)ms)")
+            lines.append("Provider: ChromiumAppleScript (mergeAllWindows=\(mergeAllWindows), \(ms)ms)")
             if let snap {
                 lines.append("Tabs count: \(snap.items.count), activeID: \(snap.activeItemID ?? "nil")")
                 for item in snap.items.prefix(8) {
@@ -282,6 +296,7 @@ final class ChromiumAppleScriptTabProvider {
     /// Dedicated serial queue for NSAppleScript (avoids spawning osascript subprocesses while remaining thread-safe).
     private let scriptQueue = DispatchQueue(label: "com.fasttab.applescript", qos: .userInteractive)
     private var compiledFetchScripts: [String: NSAppleScript] = [:]
+    private var compiledFetchAllScripts: [String: NSAppleScript] = [:]
 
     private let cacheLock = NSLock()
     private var snapshotCache: [String: TabSnapshot] = [:]
@@ -297,15 +312,17 @@ final class ChromiumAppleScriptTabProvider {
         supportedBundleIDs.contains(bundleIdentifier)
     }
 
-    func fetchFrontWindowTabs(
+    func fetchTabs(
         bundleID: String,
         appName: String,
         icon: NSImage?,
-        preferCache: Bool
+        preferCache: Bool,
+        mergeAllWindows: Bool
     ) -> TabSnapshot? {
+        let cacheKey = "\(bundleID):\(mergeAllWindows ? "all" : "front")"
         if preferCache {
             cacheLock.lock()
-            let cached = snapshotCache[bundleID]
+            let cached = snapshotCache[cacheKey]
             cacheLock.unlock()
             if let cached, (CFAbsoluteTimeGetCurrent() - cached.timestamp) < cacheTTL {
                 return cached
@@ -313,77 +330,159 @@ final class ChromiumAppleScriptTabProvider {
         }
 
         let snapshot: TabSnapshot? = scriptQueue.sync {
-            let script = getOrCompileFetchScript(bundleID: bundleID)
-            var errInfo: NSDictionary?
-            let result = script.executeAndReturnError(&errInfo)
-            guard errInfo == nil, result.numberOfItems >= 3 else {
-                return nil
+            if mergeAllWindows {
+                return executeFetchAllWindows(bundleID: bundleID, appName: appName, icon: icon)
+            } else {
+                return executeFetchFrontWindow(bundleID: bundleID, appName: appName, icon: icon)
             }
+        }
 
-            let activeIdx = Int(result.atIndex(1)?.int32Value ?? 0)
-            guard let titlesDesc = result.atIndex(2),
-                  let urlsDesc = result.atIndex(3) else {
-                return nil
-            }
+        if let snapshot {
+            cacheLock.lock()
+            snapshotCache[cacheKey] = snapshot
+            cacheLock.unlock()
+        }
+        return snapshot
+    }
 
-            let count = min(titlesDesc.numberOfItems, urlsDesc.numberOfItems)
-            if count <= 0 { return nil }
+    private func executeFetchFrontWindow(bundleID: String, appName: String, icon: NSImage?) -> TabSnapshot? {
+        let script = getOrCompileFetchScript(bundleID: bundleID)
+        var errInfo: NSDictionary?
+        let result = script.executeAndReturnError(&errInfo)
+        guard errInfo == nil, result.numberOfItems >= 3 else {
+            return nil
+        }
 
-            var items: [SwitcherItem] = []
-            items.reserveCapacity(count)
-            var activeID: String?
+        let activeIdx = Int(result.atIndex(1)?.int32Value ?? 0)
+        guard let titlesDesc = result.atIndex(2),
+              let urlsDesc = result.atIndex(3) else {
+            return nil
+        }
 
-            for i in 1...count {
-                let rawTitle = titlesDesc.atIndex(i)?.stringValue ?? ""
-                let rawURL = urlsDesc.atIndex(i)?.stringValue ?? ""
+        let count = min(titlesDesc.numberOfItems, urlsDesc.numberOfItems)
+        if count <= 0 { return nil }
+
+        var items: [SwitcherItem] = []
+        items.reserveCapacity(count)
+        var activeID: String?
+
+        for i in 1...count {
+            let rawTitle = titlesDesc.atIndex(i)?.stringValue ?? ""
+            let rawURL = urlsDesc.atIndex(i)?.stringValue ?? ""
+            let host = extractHost(from: rawURL)
+            let title = rawTitle.isEmpty ? (host.isEmpty ? "标签页 \(i)" : host) : rawTitle
+            let isCurrent = (i == activeIdx)
+            let itemID = rawURL.isEmpty ? "\(bundleID):tab:\(i)" : "\(bundleID):\(rawURL)#\(i)"
+            if isCurrent { activeID = itemID }
+
+            items.append(SwitcherItem(
+                id: itemID,
+                title: title,
+                subtitle: host.isEmpty ? appName : host,
+                icon: icon,
+                isCurrent: isCurrent,
+                isMinimized: false,
+                badge: "#\(i)",
+                payload: .tab(.chromiumAppleScript(
+                    appName: appName,
+                    bundleIdentifier: bundleID,
+                    windowIndex: 1,
+                    tabIndex: i,
+                    url: rawURL
+                ))
+            ))
+        }
+
+        return TabSnapshot(
+            windowID: 0,
+            windowKey: "\(bundleID):front",
+            items: items,
+            activeItemID: activeID,
+            timestamp: CFAbsoluteTimeGetCurrent()
+        )
+    }
+
+    private func executeFetchAllWindows(bundleID: String, appName: String, icon: NSImage?) -> TabSnapshot? {
+        let script = getOrCompileFetchAllScript(bundleID: bundleID)
+        var errInfo: NSDictionary?
+        let result = script.executeAndReturnError(&errInfo)
+        guard errInfo == nil, result.numberOfItems >= 4 else {
+            return nil
+        }
+
+        let winCount = Int(result.atIndex(1)?.int32Value ?? 0)
+        guard winCount > 0,
+              let activeIndicesDesc = result.atIndex(2),
+              let allTitlesDesc = result.atIndex(3),
+              let allURLsDesc = result.atIndex(4) else {
+            return nil
+        }
+
+        let effectiveWins = min(winCount, min(activeIndicesDesc.numberOfItems, min(allTitlesDesc.numberOfItems, allURLsDesc.numberOfItems)))
+        guard effectiveWins > 0 else { return nil }
+
+        var items: [SwitcherItem] = []
+        var activeID: String?
+
+        for wIdx in 1...effectiveWins {
+            let activeTabIdx = Int(activeIndicesDesc.atIndex(wIdx)?.int32Value ?? 0)
+            guard let titlesDesc = allTitlesDesc.atIndex(wIdx),
+                  let urlsDesc = allURLsDesc.atIndex(wIdx) else { continue }
+
+            let tabCount = min(titlesDesc.numberOfItems, urlsDesc.numberOfItems)
+            if tabCount <= 0 { continue }
+
+            for tIdx in 1...tabCount {
+                let rawTitle = titlesDesc.atIndex(tIdx)?.stringValue ?? ""
+                let rawURL = urlsDesc.atIndex(tIdx)?.stringValue ?? ""
                 let host = extractHost(from: rawURL)
-                let title = rawTitle.isEmpty ? (host.isEmpty ? "标签页 \(i)" : host) : rawTitle
-                let isCurrent = (i == activeIdx)
-                // Stable ID per tab using URL + index fallback so MRU survives minor title changes
-                let itemID = rawURL.isEmpty ? "\(bundleID):tab:\(i)" : "\(bundleID):\(rawURL)#\(i)"
+                let title = rawTitle.isEmpty ? (host.isEmpty ? "标签页 \(tIdx)" : host) : rawTitle
+                let isCurrent = (wIdx == 1 && tIdx == activeTabIdx)
+                let itemID = rawURL.isEmpty
+                    ? "\(bundleID):w\(wIdx):tab:\(tIdx)"
+                    : "\(bundleID):w\(wIdx):\(rawURL)#\(tIdx)"
                 if isCurrent { activeID = itemID }
 
-                let item = SwitcherItem(
+                let badge = effectiveWins > 1 ? "W\(wIdx)·#\(tIdx)" : "#\(tIdx)"
+                items.append(SwitcherItem(
                     id: itemID,
                     title: title,
                     subtitle: host.isEmpty ? appName : host,
                     icon: icon,
                     isCurrent: isCurrent,
                     isMinimized: false,
-                    badge: "#\(i)",
+                    badge: badge,
                     payload: .tab(.chromiumAppleScript(
                         appName: appName,
                         bundleIdentifier: bundleID,
-                        windowIndex: 1,
-                        tabIndex: i,
+                        windowIndex: wIdx,
+                        tabIndex: tIdx,
                         url: rawURL
                     ))
-                )
-                items.append(item)
+                ))
             }
-
-            return TabSnapshot(
-                windowID: 0,
-                items: items,
-                activeItemID: activeID,
-                timestamp: CFAbsoluteTimeGetCurrent()
-            )
         }
 
-        if let snapshot {
-            cacheLock.lock()
-            snapshotCache[bundleID] = snapshot
-            cacheLock.unlock()
-        }
-        return snapshot
+        guard !items.isEmpty else { return nil }
+        return TabSnapshot(
+            windowID: 0,
+            windowKey: "\(bundleID):all",
+            items: items,
+            activeItemID: activeID,
+            timestamp: CFAbsoluteTimeGetCurrent()
+        )
     }
 
     func activateTab(bundleID: String, windowIndex: Int, tabIndex: Int) {
         scriptQueue.async { [weak self] in
+            let raiseWindowLine = windowIndex > 1
+                ? "set index of window \(windowIndex) to 1\nactivate"
+                : ""
             let source = """
             tell application id "\(bundleID)"
                 if (count of windows) >= \(windowIndex) then
                     set active tab index of window \(windowIndex) to \(tabIndex)
+                    \(raiseWindowLine)
                 end if
             end tell
             """
@@ -391,7 +490,8 @@ final class ChromiumAppleScriptTabProvider {
             NSAppleScript(source: source)?.executeAndReturnError(&err)
             // Invalidate cache so next press reflects the newly active tab
             self?.cacheLock.lock()
-            self?.snapshotCache.removeValue(forKey: bundleID)
+            self?.snapshotCache.removeValue(forKey: "\(bundleID):front")
+            self?.snapshotCache.removeValue(forKey: "\(bundleID):all")
             self?.cacheLock.unlock()
         }
     }
@@ -408,7 +508,8 @@ final class ChromiumAppleScriptTabProvider {
             var err: NSDictionary?
             NSAppleScript(source: source)?.executeAndReturnError(&err)
             self?.cacheLock.lock()
-            self?.snapshotCache.removeValue(forKey: bundleID)
+            self?.snapshotCache.removeValue(forKey: "\(bundleID):front")
+            self?.snapshotCache.removeValue(forKey: "\(bundleID):all")
             self?.cacheLock.unlock()
         }
     }
@@ -430,6 +531,32 @@ final class ChromiumAppleScriptTabProvider {
         let script = NSAppleScript(source: source)!
         script.compileAndReturnError(nil)
         compiledFetchScripts[bundleID] = script
+        return script
+    }
+
+    private func getOrCompileFetchAllScript(bundleID: String) -> NSAppleScript {
+        if let existing = compiledFetchAllScripts[bundleID] {
+            return existing
+        }
+        let source = """
+        tell application id "\(bundleID)"
+            set winCount to count of windows
+            if winCount is 0 then return {0, {}, {}, {}}
+            set outActiveIndices to {}
+            set outTitles to {}
+            set outURLs to {}
+            repeat with wIdx from 1 to winCount
+                set w to window wIdx
+                set end of outActiveIndices to (active tab index of w)
+                set end of outTitles to (title of every tab of w)
+                set end of outURLs to (URL of every tab of w)
+            end repeat
+            return {winCount, outActiveIndices, outTitles, outURLs}
+        end tell
+        """
+        let script = NSAppleScript(source: source)!
+        script.compileAndReturnError(nil)
+        compiledFetchAllScripts[bundleID] = script
         return script
     }
 
@@ -470,9 +597,10 @@ final class JetBrainsAXTabProvider {
         return wid
     }
 
-    func fetchFocusedWindowTabs(app: NSRunningApplication, preferCache: Bool) -> TabSnapshot? {
+    func fetchTabs(app: NSRunningApplication, preferCache: Bool, mergeAllWindows: Bool) -> TabSnapshot? {
         guard AXIsProcessTrusted() else { return nil }
         let pid = app.processIdentifier
+        let bundleID = app.bundleIdentifier ?? "pid-\(pid)"
 
         if preferCache {
             cacheLock.lock()
@@ -489,48 +617,97 @@ final class JetBrainsAXTabProvider {
         guard let focusedWindow = resolveFocusedWindow(axApp: axApp) else {
             return nil
         }
+        let focusedWID = PrivateAPIs.windowID(for: focusedWindow) ?? 0
 
-        let wid = PrivateAPIs.windowID(for: focusedWindow) ?? 0
-        let windowTitle = axString(focusedWindow, kAXTitleAttribute) ?? ""
-
-        // First scan without forcing AXEnhancedUserInterface
-        var groups = scanTabGroups(in: focusedWindow)
-        if groups.isEmpty {
-            // JetBrains JBR sometimes activates full Swing AX bridge lazily when AXManualAccessibility is set
-            AXUIElementSetAttributeValue(axApp, "AXManualAccessibility" as CFString, kCFBooleanTrue)
-            groups = scanTabGroups(in: focusedWindow)
-        }
-
-        guard let chosenGroup = pickEditorTabGroup(from: groups, windowTitle: windowTitle),
-              !chosenGroup.tabs.isEmpty else {
-            return nil
+        var targetWindows: [AXUIElement] = [focusedWindow]
+        if mergeAllWindows {
+            var winsRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &winsRef) == .success,
+               let allWins = winsRef as? [AXUIElement] {
+                var seenWIDs: Set<CGWindowID> = focusedWID != 0 ? [focusedWID] : []
+                for win in allWins {
+                    if CFEqual(win, focusedWindow) { continue }
+                    let wid = PrivateAPIs.windowID(for: win) ?? 0
+                    if wid != 0 && seenWIDs.contains(wid) { continue }
+                    let subrole = axString(win, kAXSubroleAttribute) ?? ""
+                    if !subrole.isEmpty && subrole != kAXStandardWindowSubrole { continue }
+                    if wid != 0 { seenWIDs.insert(wid) }
+                    targetWindows.append(win)
+                }
+            }
         }
 
         let appName = app.localizedName ?? "IntelliJ IDEA"
         let icon = app.icon
         var activeID: String?
         var items: [SwitcherItem] = []
+        var anyEditorTabFound = false
+        var enabledManualAX = false
 
-        for (idx, tab) in chosenGroup.tabs.enumerated() {
-            let itemID = "jb:\(wid):\(tab.title)#\(idx)"
-            if tab.isSelected {
-                activeID = itemID
+        for (winIdx, win) in targetWindows.enumerated() {
+            let isFocused = (winIdx == 0)
+            let wid = PrivateAPIs.windowID(for: win) ?? 0
+            let windowTitle = axString(win, kAXTitleAttribute) ?? ""
+
+            var groups = scanTabGroups(in: win)
+            if groups.isEmpty && !enabledManualAX {
+                enabledManualAX = true
+                AXUIElementSetAttributeValue(axApp, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+                groups = scanTabGroups(in: win)
             }
-            let subtitle = tab.help.isEmpty ? appName : tab.help
-            items.append(SwitcherItem(
-                id: itemID,
-                title: tab.title,
-                subtitle: subtitle,
-                icon: icon,
-                isCurrent: tab.isSelected,
-                isMinimized: false,
-                badge: fileExtensionBadge(for: tab.title),
-                payload: .tab(.jetBrainsAX(pid: pid, element: tab.element))
-            ))
+
+            if let chosenGroup = pickEditorTabGroup(from: groups, windowTitle: windowTitle),
+               !chosenGroup.tabs.isEmpty {
+                anyEditorTabFound = true
+                for (idx, tab) in chosenGroup.tabs.enumerated() {
+                    let itemID = "jb:\(wid):\(tab.title)#\(idx)"
+                    let isCurrent = isFocused && tab.isSelected
+                    if isCurrent {
+                        activeID = itemID
+                    }
+                    let subtitle: String
+                    if !tab.help.isEmpty {
+                        subtitle = tab.help
+                    } else if targetWindows.count > 1 && !windowTitle.isEmpty {
+                        subtitle = windowTitle
+                    } else {
+                        subtitle = appName
+                    }
+                    items.append(SwitcherItem(
+                        id: itemID,
+                        title: tab.title,
+                        subtitle: subtitle,
+                        icon: icon,
+                        isCurrent: isCurrent,
+                        isMinimized: false,
+                        badge: fileExtensionBadge(for: tab.title),
+                        payload: .tab(.jetBrainsAX(pid: pid, windowID: wid, windowElement: win, element: tab.element))
+                    ))
+                }
+            } else if mergeAllWindows && targetWindows.count > 1 {
+                let itemID = "jb:win:\(wid):\(winIdx)"
+                if isFocused { activeID = itemID }
+                items.append(SwitcherItem(
+                    id: itemID,
+                    title: windowTitle.isEmpty ? appName : windowTitle,
+                    subtitle: appName,
+                    icon: icon,
+                    isCurrent: isFocused,
+                    isMinimized: false,
+                    badge: isFocused ? nil : "窗口 \(winIdx + 1)",
+                    payload: .tab(.jetBrainsAX(pid: pid, windowID: wid, windowElement: win, element: nil))
+                ))
+            }
         }
 
+        guard anyEditorTabFound && !items.isEmpty else {
+            return nil
+        }
+
+        let windowKey = mergeAllWindows ? "\(bundleID):all" : "\(bundleID):\(focusedWID)"
         let snapshot = TabSnapshot(
-            windowID: wid,
+            windowID: focusedWID,
+            windowKey: windowKey,
             items: items,
             activeItemID: activeID,
             timestamp: CFAbsoluteTimeGetCurrent()
@@ -538,18 +715,34 @@ final class JetBrainsAXTabProvider {
 
         cacheLock.lock()
         snapshotCache[pid] = snapshot
-        focusedWindowIDByPID[pid] = wid
+        focusedWindowIDByPID[pid] = focusedWID
         cacheLock.unlock()
 
         return snapshot
     }
 
-    func activateTab(pid: pid_t, element: AXUIElement) {
+    func activateTab(pid: pid_t, windowID: CGWindowID, windowElement: AXUIElement?, element: AXUIElement?) {
         DispatchQueue.global(qos: .userInteractive).async { [weak self] in
-            let err = AXUIElementPerformAction(element, kAXPressAction as CFString)
-            if err != .success {
-                AXUIElementSetAttributeValue(element, kAXSelectedAttribute as CFString, kCFBooleanTrue)
-                AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, 1 as CFNumber)
+            if let win = windowElement {
+                var minRef: CFTypeRef?
+                if AXUIElementCopyAttributeValue(win, kAXMinimizedAttribute as CFString, &minRef) == .success,
+                   (minRef as? Bool) == true {
+                    AXUIElementSetAttributeValue(win, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+                }
+            }
+            if windowID != 0 {
+                _ = PrivateAPIs.focusWindow(pid: pid, windowID: windowID)
+            }
+            if let win = windowElement {
+                AXUIElementSetAttributeValue(win, kAXMainAttribute as CFString, kCFBooleanTrue)
+                AXUIElementPerformAction(win, kAXRaiseAction as CFString)
+            }
+            if let element {
+                let err = AXUIElementPerformAction(element, kAXPressAction as CFString)
+                if err != .success {
+                    AXUIElementSetAttributeValue(element, kAXSelectedAttribute as CFString, kCFBooleanTrue)
+                    AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, 1 as CFNumber)
+                }
             }
             self?.cacheLock.lock()
             self?.snapshotCache.removeValue(forKey: pid)
@@ -557,8 +750,26 @@ final class JetBrainsAXTabProvider {
         }
     }
 
-    func closeTab(element: AXUIElement) {
-        DispatchQueue.global(qos: .userInteractive).async {
+    func closeTab(pid: pid_t, windowID: CGWindowID, windowElement: AXUIElement?, element: AXUIElement?) {
+        DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+            guard let self else { return }
+            defer {
+                self.cacheLock.lock()
+                self.snapshotCache.removeValue(forKey: pid)
+                self.cacheLock.unlock()
+            }
+
+            guard let element else {
+                if let win = windowElement {
+                    var closeBtnRef: CFTypeRef?
+                    if AXUIElementCopyAttributeValue(win, kAXCloseButtonAttribute as CFString, &closeBtnRef) == .success,
+                       let closeBtn = closeBtnRef {
+                        AXUIElementPerformAction(closeBtn as! AXUIElement, kAXPressAction as CFString)
+                    }
+                }
+                return
+            }
+
             // Try pressing an embedded close button inside the tab first
             var childrenRef: CFTypeRef?
             if AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &childrenRef) == .success,
@@ -573,7 +784,14 @@ final class JetBrainsAXTabProvider {
                     }
                 }
             }
-            // Fallback: focus the tab then send Cmd+W
+            // Fallback: raise target window, focus the tab, then send Cmd+W
+            if windowID != 0 {
+                _ = PrivateAPIs.focusWindow(pid: pid, windowID: windowID)
+            }
+            if let win = windowElement {
+                AXUIElementSetAttributeValue(win, kAXMainAttribute as CFString, kCFBooleanTrue)
+                AXUIElementPerformAction(win, kAXRaiseAction as CFString)
+            }
             AXUIElementPerformAction(element, kAXPressAction as CFString)
             usleep(40_000)
             self.postCommandW()
@@ -845,7 +1063,7 @@ final class NativeWindowAXTabProvider {
         !bundleIdentifier.isEmpty && !excludedBundleIDs.contains(bundleIdentifier)
     }
 
-    func fetchFocusedWindowTabs(app: NSRunningApplication, preferCache: Bool) -> TabSnapshot? {
+    func fetchTabs(app: NSRunningApplication, preferCache: Bool, mergeAllWindows: Bool) -> TabSnapshot? {
         guard AXIsProcessTrusted() else { return nil }
         let pid = app.processIdentifier
         let bundleID = app.bundleIdentifier ?? "pid-\(pid)"
@@ -862,74 +1080,193 @@ final class NativeWindowAXTabProvider {
         let axApp = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(axApp, 0.15)
 
+        let ignoredSubroles: Set<String> = [
+            "AXDialog", "AXSheet", "AXSystemDialog", "AXFloatingWindow", "AXSystemFloatingWindow", "AXPopover", "AXDesktop"
+        ]
+
         guard let focusedWindow = resolveFocusedWindow(axApp: axApp) else {
             storeEmptyCache(pid: pid, windowID: 0)
             return nil
         }
 
-        // Ignore non-standard dialogs, sheets, popovers, or floating panels
-        let winSubrole = axString(focusedWindow, kAXSubroleAttribute) ?? ""
-        let ignoredSubroles: Set<String> = [
-            "AXDialog", "AXSheet", "AXSystemDialog", "AXFloatingWindow", "AXSystemFloatingWindow", "AXPopover"
-        ]
-        if !winSubrole.isEmpty && ignoredSubroles.contains(winSubrole) {
+        let focusedSubrole = axString(focusedWindow, kAXSubroleAttribute) ?? ""
+        if !focusedSubrole.isEmpty && ignoredSubroles.contains(focusedSubrole) {
             storeEmptyCache(pid: pid, windowID: 0)
             return nil
         }
 
-        let wid = PrivateAPIs.windowID(for: focusedWindow) ?? 0
-        let windowTitle = axString(focusedWindow, kAXTitleAttribute) ?? ""
-        let windowFrame = axFrame(focusedWindow)
+        let focusedWID = PrivateAPIs.windowID(for: focusedWindow) ?? 0
+        let appName = app.localizedName ?? bundleID
+        let icon = app.icon
 
-        let candidates = scanNativeTabGroups(in: focusedWindow, windowFrame: windowFrame)
-        guard let chosen = pickWindowTabGroup(from: candidates, windowTitle: windowTitle),
-              chosen.tabs.count >= 2 else {
-            storeEmptyCache(pid: pid, windowID: wid)
+        if !mergeAllWindows {
+            let windowTitle = axString(focusedWindow, kAXTitleAttribute) ?? ""
+            let windowFrame = axFrame(focusedWindow)
+
+            let candidates = scanNativeTabGroups(in: focusedWindow, windowFrame: windowFrame)
+            guard let chosen = pickWindowTabGroup(from: candidates, windowTitle: windowTitle),
+                  chosen.tabs.count >= 2 else {
+                storeEmptyCache(pid: pid, windowID: focusedWID)
+                return nil
+            }
+
+            let windowKey = frameWindowKey(bundleID: bundleID, pid: pid, frame: windowFrame)
+            var activeID: String?
+            var titleOccurrences: [String: Int] = [:]
+            var items: [SwitcherItem] = []
+
+            for tab in chosen.tabs {
+                let occ = titleOccurrences[tab.title, default: 0]
+                titleOccurrences[tab.title] = occ + 1
+
+                let itemID = "native:\(bundleID):\(tab.title)#\(occ)"
+                if tab.isSelected {
+                    activeID = itemID
+                }
+                let subtitle = (!tab.help.isEmpty && tab.help != tab.title) ? tab.help : appName
+                items.append(SwitcherItem(
+                    id: itemID,
+                    title: tab.title,
+                    subtitle: subtitle,
+                    icon: icon,
+                    isCurrent: tab.isSelected,
+                    isMinimized: false,
+                    badge: nil,
+                    payload: .tab(.nativeWindowAX(pid: pid, windowKey: windowKey, windowID: focusedWID, windowElement: focusedWindow, element: tab.element))
+                ))
+            }
+
+            let snapshot = TabSnapshot(
+                windowID: focusedWID,
+                windowKey: windowKey,
+                items: items,
+                activeItemID: activeID,
+                timestamp: CFAbsoluteTimeGetCurrent()
+            )
+            cacheLock.lock()
+            snapshotCache[pid] = snapshot
+            cacheLock.unlock()
+            return snapshot
+        }
+
+        // Merge tabs across all standard windows of this app
+        var validWindows: [AXUIElement] = [focusedWindow]
+        var seenWIDs: Set<CGWindowID> = focusedWID != 0 ? [focusedWID] : []
+
+        var winsRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &winsRef) == .success,
+           let allWins = winsRef as? [AXUIElement] {
+            for win in allWins {
+                if CFEqual(win, focusedWindow) { continue }
+                let role = axString(win, kAXRoleAttribute) ?? ""
+                if !role.isEmpty && role != kAXWindowRole { continue }
+                let subrole = axString(win, kAXSubroleAttribute) ?? ""
+                if !subrole.isEmpty && ignoredSubroles.contains(subrole) { continue }
+                if !subrole.isEmpty && subrole != kAXStandardWindowSubrole { continue }
+
+                let wid = PrivateAPIs.windowID(for: win) ?? 0
+                if wid != 0 && seenWIDs.contains(wid) { continue }
+
+                var minRef: CFTypeRef?
+                let isMinimized = (AXUIElementCopyAttributeValue(win, kAXMinimizedAttribute as CFString, &minRef) == .success) && ((minRef as? Bool) == true)
+                let frame = axFrame(win)
+                if !isMinimized && (frame.width < 120 || frame.height < 80) { continue }
+
+                if wid != 0 { seenWIDs.insert(wid) }
+                validWindows.append(win)
+            }
+        }
+
+        let mergedWindowKey = "\(bundleID):all"
+        let hasMultipleWindows = validWindows.count > 1
+        var anyWindowHadTabGroup = false
+        var activeID: String?
+        var items: [SwitcherItem] = []
+
+        for (winIdx, win) in validWindows.enumerated() {
+            let isFocusedWin = (winIdx == 0)
+            let wid = PrivateAPIs.windowID(for: win) ?? 0
+            let windowTitle = (axString(win, kAXTitleAttribute) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let windowFrame = axFrame(win)
+            var minRef: CFTypeRef?
+            let isMinimized = (AXUIElementCopyAttributeValue(win, kAXMinimizedAttribute as CFString, &minRef) == .success) && ((minRef as? Bool) == true)
+
+            let chosen: CandidateTabGroup?
+            if !isMinimized {
+                let candidates = scanNativeTabGroups(in: win, windowFrame: windowFrame)
+                let picked = pickWindowTabGroup(from: candidates, windowTitle: windowTitle)
+                chosen = (picked?.tabs.count ?? 0) >= 2 ? picked : nil
+            } else {
+                chosen = nil
+            }
+
+            if let chosen {
+                anyWindowHadTabGroup = true
+                let winBucket = frameWindowKey(bundleID: bundleID, pid: pid, frame: windowFrame)
+                var titleOccurrences: [String: Int] = [:]
+
+                for tab in chosen.tabs {
+                    let occ = titleOccurrences[tab.title, default: 0]
+                    titleOccurrences[tab.title] = occ + 1
+
+                    let itemID = "native:\(winBucket):\(tab.title)#\(occ)"
+                    let isCurrent = isFocusedWin && tab.isSelected
+                    if isCurrent {
+                        activeID = itemID
+                    }
+                    let subtitle = (!tab.help.isEmpty && tab.help != tab.title) ? tab.help : appName
+                    let badge: String? = (hasMultipleWindows && !isCurrent) ? "窗口 \(winIdx + 1)" : nil
+                    items.append(SwitcherItem(
+                        id: itemID,
+                        title: tab.title,
+                        subtitle: subtitle,
+                        icon: icon,
+                        isCurrent: isCurrent,
+                        isMinimized: false,
+                        badge: badge,
+                        payload: .tab(.nativeWindowAX(
+                            pid: pid,
+                            windowKey: mergedWindowKey,
+                            windowID: wid,
+                            windowElement: win,
+                            element: tab.element
+                        ))
+                    ))
+                }
+            } else {
+                let itemID = "native:\(bundleID):win:\(wid != 0 ? String(wid) : String(winIdx))"
+                if isFocusedWin {
+                    activeID = itemID
+                }
+                let badge: String? = (hasMultipleWindows && !isFocusedWin) ? "窗口 \(winIdx + 1)" : nil
+                items.append(SwitcherItem(
+                    id: itemID,
+                    title: windowTitle.isEmpty ? appName : windowTitle,
+                    subtitle: appName,
+                    icon: icon,
+                    isCurrent: isFocusedWin,
+                    isMinimized: isMinimized,
+                    badge: badge,
+                    payload: .tab(.nativeWindowAX(
+                        pid: pid,
+                        windowKey: mergedWindowKey,
+                        windowID: wid,
+                        windowElement: win,
+                        element: nil
+                    ))
+                ))
+            }
+        }
+
+        // Only use tab mode if at least one window actually has tabs; otherwise let caller fall back to sameAppWindows
+        guard anyWindowHadTabGroup && items.count >= 2 else {
+            storeEmptyCache(pid: pid, windowID: focusedWID)
             return nil
         }
 
-        // Native NSWindowTabGroup assigns each tab its own CGWindowID, so key MRU by stable window frame bucket
-        let windowKey: String
-        if windowFrame.width > 0 && windowFrame.height > 0 {
-            let bx = Int(round(windowFrame.origin.x / 20.0))
-            let by = Int(round(windowFrame.origin.y / 20.0))
-            let bw = Int(round(windowFrame.width / 20.0))
-            let bh = Int(round(windowFrame.height / 20.0))
-            windowKey = "\(bundleID):frame:\(bx)_\(by)_\(bw)_\(bh)"
-        } else {
-            windowKey = "\(bundleID):pid:\(pid)"
-        }
-
-        let appName = app.localizedName ?? bundleID
-        let icon = app.icon
-        var activeID: String?
-        var titleOccurrences: [String: Int] = [:]
-        var items: [SwitcherItem] = []
-
-        for tab in chosen.tabs {
-            let occ = titleOccurrences[tab.title, default: 0]
-            titleOccurrences[tab.title] = occ + 1
-
-            let itemID = "native:\(bundleID):\(tab.title)#\(occ)"
-            if tab.isSelected {
-                activeID = itemID
-            }
-            let subtitle = (!tab.help.isEmpty && tab.help != tab.title) ? tab.help : appName
-            items.append(SwitcherItem(
-                id: itemID,
-                title: tab.title,
-                subtitle: subtitle,
-                icon: icon,
-                isCurrent: tab.isSelected,
-                isMinimized: false,
-                badge: nil,
-                payload: .tab(.nativeWindowAX(pid: pid, windowKey: windowKey, element: tab.element))
-            ))
-        }
-
         let snapshot = TabSnapshot(
-            windowID: wid,
-            windowKey: windowKey,
+            windowID: focusedWID,
+            windowKey: mergedWindowKey,
             items: items,
             activeItemID: activeID,
             timestamp: CFAbsoluteTimeGetCurrent()
@@ -942,12 +1279,42 @@ final class NativeWindowAXTabProvider {
         return snapshot
     }
 
-    func activateTab(pid: pid_t, element: AXUIElement) {
+    private func frameWindowKey(bundleID: String, pid: pid_t, frame: CGRect) -> String {
+        if frame.width > 0 && frame.height > 0 {
+            let bx = Int(round(frame.origin.x / 20.0))
+            let by = Int(round(frame.origin.y / 20.0))
+            let bw = Int(round(frame.width / 20.0))
+            let bh = Int(round(frame.height / 20.0))
+            return "\(bundleID):frame:\(bx)_\(by)_\(bw)_\(bh)"
+        }
+        return "\(bundleID):pid:\(pid)"
+    }
+
+    func activateTab(pid: pid_t, windowID: CGWindowID, windowElement: AXUIElement?, element: AXUIElement?) {
         DispatchQueue.global(qos: .userInteractive).async { [weak self] in
-            let err = AXUIElementPerformAction(element, kAXPressAction as CFString)
-            if err != .success {
-                AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, 1 as CFNumber)
-                AXUIElementSetAttributeValue(element, kAXSelectedAttribute as CFString, kCFBooleanTrue)
+            // 1. Bring target window to front first (unminimize + Space focus + AXRaise) so switching a background tab keeps it foreground
+            if let win = windowElement {
+                var minRef: CFTypeRef?
+                if AXUIElementCopyAttributeValue(win, kAXMinimizedAttribute as CFString, &minRef) == .success,
+                   (minRef as? Bool) == true {
+                    AXUIElementSetAttributeValue(win, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+                }
+            }
+            if windowID != 0 {
+                _ = PrivateAPIs.focusWindow(pid: pid, windowID: windowID)
+            }
+            if let win = windowElement {
+                AXUIElementSetAttributeValue(win, kAXMainAttribute as CFString, kCFBooleanTrue)
+                AXUIElementPerformAction(win, kAXRaiseAction as CFString)
+            }
+
+            // 2. If this item is a tab inside a tab group, select the tab
+            if let element {
+                let err = AXUIElementPerformAction(element, kAXPressAction as CFString)
+                if err != .success {
+                    AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, 1 as CFNumber)
+                    AXUIElementSetAttributeValue(element, kAXSelectedAttribute as CFString, kCFBooleanTrue)
+                }
             }
             self?.cacheLock.lock()
             self?.snapshotCache.removeValue(forKey: pid)
@@ -955,13 +1322,25 @@ final class NativeWindowAXTabProvider {
         }
     }
 
-    func closeTab(pid: pid_t, element: AXUIElement) {
+    func closeTab(pid: pid_t, windowID: CGWindowID, windowElement: AXUIElement?, element: AXUIElement?) {
         DispatchQueue.global(qos: .userInteractive).async { [weak self] in
             guard let self else { return }
             defer {
                 self.cacheLock.lock()
                 self.snapshotCache.removeValue(forKey: pid)
                 self.cacheLock.unlock()
+            }
+
+            // Single-tab window item: press the window's close button
+            guard let element else {
+                if let win = windowElement {
+                    var closeBtnRef: CFTypeRef?
+                    if AXUIElementCopyAttributeValue(win, kAXCloseButtonAttribute as CFString, &closeBtnRef) == .success,
+                       let closeBtn = closeBtnRef {
+                        AXUIElementPerformAction(closeBtn as! AXUIElement, kAXPressAction as CFString)
+                    }
+                }
+                return
             }
 
             // 1. Prefer pressing the native close button embedded inside the AXTabButton
@@ -986,7 +1365,14 @@ final class NativeWindowAXTabProvider {
                 }
             }
 
-            // 2. Fallback: activate the tab then send Cmd+W
+            // 2. Fallback: raise target window, activate the tab, then send Cmd+W
+            if windowID != 0 {
+                _ = PrivateAPIs.focusWindow(pid: pid, windowID: windowID)
+            }
+            if let win = windowElement {
+                AXUIElementSetAttributeValue(win, kAXMainAttribute as CFString, kCFBooleanTrue)
+                AXUIElementPerformAction(win, kAXRaiseAction as CFString)
+            }
             AXUIElementPerformAction(element, kAXPressAction as CFString)
             usleep(45_000)
             self.postCommandW()

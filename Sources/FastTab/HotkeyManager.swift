@@ -4,6 +4,7 @@ import Carbon
 
 protocol HotkeyManagerDelegate: AnyObject {
     var isSwitcherActive: Bool { get }
+    var isLauncherActive: Bool { get }
     var activeModifier: ModifierKind? { get }
     func hotkeyDidTrigger(action: SwitchActionKind, trigger: SwitchTrigger, reverse: Bool)
     func hotkeyDidReleaseModifier(_ modifier: ModifierKind)
@@ -12,15 +13,17 @@ protocol HotkeyManagerDelegate: AnyObject {
     func hotkeyDidPressArrow(next: Bool)
     func hotkeyDidPressCommit()
     func hotkeyDidPressOpenSettings()
+    func hotkeyDidPressLauncherKey(_ key: String)
     func hotkeyDidObserveExternalClose()
 }
 
-/// Ultra-low-latency CGEventTap for intercepting Cmd+Tab, Opt+Tab, and double-tap Cmd/Opt without blocking input.
+/// Ultra-low-latency CGEventTap for intercepting Cmd+Tab, Opt+Tab, and double-tap modifier triggers without blocking input.
 final class HotkeyManager {
     weak var delegate: HotkeyManagerDelegate?
 
     var windowTrigger: SwitchTrigger = .commandTab
     var tabTrigger: SwitchTrigger = .optionTab
+    var launcherTrigger: SwitchTrigger = .doubleOption
 
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
@@ -162,7 +165,25 @@ final class HotkeyManager {
             return nil
         }
 
-        // 3. Controls while switcher is active
+        // 3. Controls while Quick Launch mode is active
+        if delegate.isLauncherActive {
+            if keyCode == kEscapeKeyCode {
+                delegate.hotkeyDidPressEscape()
+                return nil
+            }
+            if keyCode == kCommaKeyCode && hasCmd && !hasCtrl && !hasOpt {
+                delegate.hotkeyDidPressOpenSettings()
+                return nil
+            }
+            if !hasCmd && !hasOpt && !hasCtrl,
+               let key = QuickLaunchKey.keyString(forKeyCode: keyCode) {
+                delegate.hotkeyDidPressLauncherKey(key)
+                return nil
+            }
+            return Unmanaged.passUnretained(event)
+        }
+
+        // 4. Controls while switcher is active
         guard delegate.isSwitcherActive else {
             // Passively observe Cmd+W / Cmd+Q (never consume) to immediately purge stale window/tab caches
             if hasCmd && !hasOpt && !hasCtrl && (keyCode == kWKeyCode || keyCode == kQKeyCode) {
@@ -217,6 +238,7 @@ final class HotkeyManager {
         guard trigger != .disabled else { return nil }
         if windowTrigger == trigger { return .windows }
         if tabTrigger == trigger { return .tabs }
+        if launcherTrigger.isDoubleTap && launcherTrigger == trigger { return .launcher }
         return nil
     }
 
@@ -235,25 +257,33 @@ final class HotkeyManager {
         hasShift: Bool,
         delegate: HotkeyManagerDelegate
     ) {
-        let doubleCmdEnabled = action(for: .doubleCommand) != nil
-        let doubleOptEnabled = action(for: .doubleOption) != nil
-        guard doubleCmdEnabled || doubleOptEnabled else {
+        let anyDoubleTapEnabled =
+            action(for: .doubleCommand) != nil ||
+            action(for: .doubleOption) != nil ||
+            action(for: .doubleControl) != nil ||
+            action(for: .doubleShift) != nil
+        guard anyDoubleTapEnabled else {
             resetDoubleTapState()
             return
         }
 
         let now = CFAbsoluteTimeGetCurrent()
 
-        // Any extra modifier invalidates a pure Cmd/Opt double-tap
-        if hasCtrl || hasShift || (hasCmd && hasOpt) {
+        // Any simultaneous modifier chord invalidates a pure single-modifier double-tap
+        var pressedCount = 0
+        var currentOnly: ModifierKind?
+        if hasCmd { pressedCount += 1; currentOnly = .command }
+        if hasOpt { pressedCount += 1; currentOnly = .option }
+        if hasCtrl { pressedCount += 1; currentOnly = .control }
+        if hasShift { pressedCount += 1; currentOnly = .shift }
+
+        if pressedCount > 1 {
             resetDoubleTapState()
             return
         }
 
-        let currentOnly: ModifierKind? = hasCmd ? .command : (hasOpt ? .option : nil)
-
         if let mod = currentOnly {
-            let trigger: SwitchTrigger = (mod == .command) ? .doubleCommand : .doubleOption
+            let trigger = mod.doubleTapTrigger
             guard action(for: trigger) != nil else {
                 resetDoubleTapState()
                 return
@@ -295,7 +325,7 @@ final class HotkeyManager {
                 lastCleanTapModifier = nil
                 lastCleanTapUpTime = 0
                 if holdDuration <= maxSecondTapHold {
-                    let trigger: SwitchTrigger = (held == .command) ? .doubleCommand : .doubleOption
+                    let trigger = held.doubleTapTrigger
                     if let action = action(for: trigger) {
                         delegate.hotkeyDidTrigger(action: action, trigger: trigger, reverse: false)
                     }

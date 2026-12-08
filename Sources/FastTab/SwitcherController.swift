@@ -6,12 +6,16 @@ final class SwitcherController: HotkeyManagerDelegate {
     private let windowTracker: WindowTracker
     private let tabProviderManager: TabProviderManager
     private let hud = SwitcherHUD()
+    private let quickLaunchHUD = QuickLaunchHUD()
 
     /// Delay before showing HUD so quick taps switch instantly with zero visual flicker.
     var fastSwitchDelayMs: Int = 150
+    var quickLaunchBindings: [QuickLaunchBinding] = []
     var onOpenSettings: (() -> Void)?
+    var onOpenQuickLaunchSettings: (() -> Void)?
 
     private var sessionActive: Bool = false
+    private var launcherActive: Bool = false
     private var currentMode: SwitcherMode?
     private var sessionTrigger: SwitchTrigger?
     private var items: [SwitcherItem] = []
@@ -20,6 +24,10 @@ final class SwitcherController: HotkeyManagerDelegate {
 
     var isSwitcherActive: Bool {
         sessionActive
+    }
+
+    var isLauncherActive: Bool {
+        launcherActive
     }
 
     var activeModifier: ModifierKind? {
@@ -39,22 +47,42 @@ final class SwitcherController: HotkeyManagerDelegate {
             guard let self, self.sessionActive else { return }
             self.cancelSession()
         }
+
+        quickLaunchHUD.onSelectBinding = { [weak self] binding in
+            guard let self, self.launcherActive else { return }
+            self.cancelSession()
+            self.launchOrFocus(binding: binding)
+        }
+        quickLaunchHUD.onOpenSettings = { [weak self] in
+            guard let self else { return }
+            self.cancelSession()
+            (self.onOpenQuickLaunchSettings ?? self.onOpenSettings)?()
+        }
+        quickLaunchHUD.onClickOutside = { [weak self] in
+            guard let self, self.launcherActive else { return }
+            self.cancelSession()
+        }
     }
 
     // MARK: - HotkeyManagerDelegate (called on Main RunLoop from CGEventTap)
 
     func hotkeyDidTrigger(action: SwitchActionKind, trigger: SwitchTrigger, reverse: Bool) {
         // Double-tapping the same trigger again while its sticky HUD is already open dismisses it cleanly
-        if trigger.isDoubleTap, sessionActive, sessionTrigger == trigger {
+        if trigger.isDoubleTap, (sessionActive || launcherActive), sessionTrigger == trigger {
             cancelSession()
             return
         }
 
         switch action {
         case .windows:
+            if launcherActive { cancelSession() }
             triggerWindowSwitcher(trigger: trigger, reverse: reverse)
         case .tabs:
+            if launcherActive { cancelSession() }
             triggerTabSwitcher(trigger: trigger, reverse: reverse)
+        case .launcher:
+            guard trigger.isDoubleTap else { return }
+            triggerQuickLauncher(trigger: trigger)
         }
     }
 
@@ -182,8 +210,94 @@ final class SwitcherController: HotkeyManagerDelegate {
     }
 
     func hotkeyDidPressOpenSettings() {
+        let fromLauncher = launcherActive
         cancelSession()
-        onOpenSettings?()
+        if fromLauncher {
+            (onOpenQuickLaunchSettings ?? onOpenSettings)?()
+        } else {
+            onOpenSettings?()
+        }
+    }
+
+    func hotkeyDidPressLauncherKey(_ key: String) {
+        guard launcherActive else { return }
+        let normalized = key.uppercased()
+        if let binding = quickLaunchBindings.first(where: { $0.key.uppercased() == normalized }) {
+            cancelSession()
+            launchOrFocus(binding: binding)
+        } else {
+            quickLaunchHUD.flashUnboundKey(normalized)
+        }
+    }
+
+    private func triggerQuickLauncher(trigger: SwitchTrigger) {
+        pendingShowWorkItem?.cancel()
+        pendingShowWorkItem = nil
+        hud.hide()
+
+        sessionActive = false
+        currentMode = nil
+        items = []
+
+        launcherActive = true
+        sessionTrigger = trigger
+
+        let runningBundleIDs = Set(
+            NSWorkspace.shared.runningApplications.compactMap { app -> String? in
+                guard !app.isTerminated else { return nil }
+                return app.bundleIdentifier
+            }
+        )
+        FastLog.info("\(trigger.displayName) trigger(launcher): bindings=\(quickLaunchBindings.count)")
+        quickLaunchHUD.show(bindings: quickLaunchBindings, runningBundleIDs: runningBundleIDs)
+    }
+
+    private func launchOrFocus(binding: QuickLaunchBinding) {
+        // 1. If the app already has a tracked window (including across Spaces or minimized), focus it instantly
+        let windows = windowTracker.cachedWindows()
+        if let match = windows.first(where: { win in
+            if !binding.bundleIdentifier.isEmpty && win.bundleIdentifier == binding.bundleIdentifier {
+                return true
+            }
+            if !binding.appPath.isEmpty,
+               let running = NSRunningApplication(processIdentifier: win.pid),
+               running.bundleURL?.path == binding.appPath {
+                return true
+            }
+            return false
+        }) {
+            FastLog.info("QuickLaunch [\(binding.key)] focus existing window: \(binding.appName)")
+            windowTracker.focus(window: match)
+            return
+        }
+
+        // 2. Otherwise launch or reopen/unhide the application via NSWorkspace
+        var resolvedURL: URL?
+        if !binding.appPath.isEmpty && FileManager.default.fileExists(atPath: binding.appPath) {
+            resolvedURL = URL(fileURLWithPath: binding.appPath)
+        } else if !binding.bundleIdentifier.isEmpty {
+            resolvedURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: binding.bundleIdentifier)
+        }
+
+        if let appURL = resolvedURL {
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = true
+            FastLog.info("QuickLaunch [\(binding.key)] openApplication: \(binding.appName) (\(appURL.path))")
+            NSWorkspace.shared.openApplication(at: appURL, configuration: config) { _, error in
+                if let error {
+                    FastLog.info("QuickLaunch [\(binding.key)] failed: \(error.localizedDescription)")
+                }
+            }
+            return
+        }
+
+        // 3. Fallback: activate running app by bundleIdentifier if bundle URL moved
+        if !binding.bundleIdentifier.isEmpty,
+           let running = NSRunningApplication.runningApplications(withBundleIdentifier: binding.bundleIdentifier).first {
+            FastLog.info("QuickLaunch [\(binding.key)] activate running app: \(binding.appName)")
+            running.unhide()
+            running.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
+        }
     }
 
     func hotkeyDidObserveExternalClose() {
@@ -282,9 +396,11 @@ final class SwitcherController: HotkeyManagerDelegate {
         pendingShowWorkItem?.cancel()
         pendingShowWorkItem = nil
         sessionActive = false
+        launcherActive = false
         currentMode = nil
         sessionTrigger = nil
         items = []
         hud.hide()
+        quickLaunchHUD.hide()
     }
 }
