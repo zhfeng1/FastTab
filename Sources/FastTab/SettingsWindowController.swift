@@ -74,7 +74,7 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
     private let launcherTabView = NSView()
 
     // General tab controls
-    private let statusDot = NSView()
+    private let statusDot = DynamicDotView()
     private let statusLabel = NSTextField(labelWithString: "")
     private let authButton = NSButton(title: "打开系统设置", target: nil, action: nil)
 
@@ -130,16 +130,16 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
 
     func updatePermissionStatus(trusted: Bool, running: Bool) {
         if trusted && running {
-            statusDot.layer?.backgroundColor = NSColor.systemGreen.cgColor
+            statusDot.fillColor = .systemGreen
             statusLabel.stringValue = "辅助功能已授权 · 快捷键监听运行中"
             authButton.isHidden = true
         } else if trusted && !running {
-            statusDot.layer?.backgroundColor = NSColor.systemOrange.cgColor
+            statusDot.fillColor = .systemOrange
             statusLabel.stringValue = "已授权但事件监听未启动"
             authButton.title = "重试启动"
             authButton.isHidden = false
         } else {
-            statusDot.layer?.backgroundColor = NSColor.systemRed.cgColor
+            statusDot.fillColor = .systemRed
             statusLabel.stringValue = "需要授予「辅助功能」权限才能拦截快捷键"
             authButton.title = "打开辅助功能设置"
             authButton.isHidden = false
@@ -418,13 +418,7 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
     }
 
     private func makeCard(frame: NSRect) -> NSView {
-        let box = NSView(frame: frame)
-        box.wantsLayer = true
-        box.layer?.cornerRadius = 10
-        box.layer?.backgroundColor = NSColor.controlBackgroundColor.withAlphaComponent(0.6).cgColor
-        box.layer?.borderWidth = 1
-        box.layer?.borderColor = NSColor.separatorColor.cgColor
-        return box
+        DynamicCardView(frame: frame)
     }
 
     private func configureTriggerPopup(_ popup: NSPopUpButton, choices: [SwitchTrigger], action: Selector) {
@@ -800,6 +794,76 @@ final class SettingsWindowController: NSWindowController, NSTableViewDataSource,
     @objc private func handleDiagClick() { onRunDiagnosis?() }
     @objc private func handleLogClick() { onOpenLog?() }
     @objc private func handleQuitClick() { onQuit?() }
+}
+
+private final class DynamicCardView: NSView {
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = 10
+        layer?.borderWidth = 1
+        refreshAppearanceColors()
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        refreshAppearanceColors()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+        refreshAppearanceColors()
+    }
+
+    private func refreshAppearanceColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = NSColor.controlBackgroundColor.withAlphaComponent(0.6).cgColor
+            layer?.borderColor = NSColor.separatorColor.cgColor
+        }
+    }
+}
+
+private final class DynamicDotView: NSView {
+    var fillColor: NSColor = .systemGray {
+        didSet {
+            needsDisplay = true
+            refreshColor()
+        }
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        refreshColor()
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        refreshColor()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+        refreshColor()
+    }
+
+    private func refreshColor() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = fillColor.cgColor
+        }
+    }
 }
 
 private final class KeyHandlingTableView: NSTableView {

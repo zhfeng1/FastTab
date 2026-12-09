@@ -416,6 +416,7 @@ private final class QuickLaunchTileView: NSView {
     private let iconView = NSImageView()
     private let nameLabel = NSTextField(labelWithString: "")
     private let runningDot = NSView()
+    private var isHoveredTile: Bool = false
 
     override var isFlipped: Bool { true }
 
@@ -430,12 +431,15 @@ private final class QuickLaunchTileView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshAppearanceColors()
+    }
+
     private func setupSubviews() {
         keyCapView.wantsLayer = true
         keyCapView.layer?.cornerRadius = 7
-        keyCapView.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.18).cgColor
         keyCapView.layer?.borderWidth = 1
-        keyCapView.layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.45).cgColor
         keyCapView.frame = NSRect(x: 8, y: 10, width: 26, height: 26)
         addSubview(keyCapView)
 
@@ -458,10 +462,11 @@ private final class QuickLaunchTileView: NSView {
 
         runningDot.wantsLayer = true
         runningDot.layer?.cornerRadius = 3
-        runningDot.layer?.backgroundColor = NSColor.systemGreen.cgColor
         runningDot.frame = NSRect(x: bounds.width - 14, y: 20, width: 6, height: 6)
         runningDot.isHidden = true
         addSubview(runningDot)
+
+        refreshAppearanceColors()
     }
 
     func configure(binding: QuickLaunchBinding, icon: NSImage?, isRunning: Bool) {
@@ -473,14 +478,24 @@ private final class QuickLaunchTileView: NSView {
     }
 
     func setHovered(_ hovered: Bool) {
-        if hovered {
-            layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.22).cgColor
-            layer?.borderWidth = 1
-            layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.45).cgColor
-        } else {
-            layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.05).cgColor
-            layer?.borderWidth = 0
-            layer?.borderColor = nil
+        isHoveredTile = hovered
+        refreshAppearanceColors()
+    }
+
+    private func refreshAppearanceColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            keyCapView.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.18).cgColor
+            keyCapView.layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.45).cgColor
+            runningDot.layer?.backgroundColor = NSColor.systemGreen.cgColor
+            if isHoveredTile {
+                layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.22).cgColor
+                layer?.borderWidth = 1
+                layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.45).cgColor
+            } else {
+                layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.05).cgColor
+                layer?.borderWidth = 0
+                layer?.borderColor = nil
+            }
         }
     }
 

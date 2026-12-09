@@ -440,25 +440,33 @@ private final class HUDRowView: NSView {
         refreshVisualStyle()
     }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshVisualStyle()
+    }
+
     private func refreshVisualStyle() {
-        if isSelectedRow {
-            layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.28).cgColor
-            layer?.borderWidth = 1
-            layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.55).cgColor
-            titleLabel.textColor = .labelColor
-            subtitleLabel.textColor = NSColor.labelColor.withAlphaComponent(0.75)
-        } else if isHoveredRow {
-            layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.08).cgColor
-            layer?.borderWidth = 0
-            layer?.borderColor = nil
-            titleLabel.textColor = .labelColor
-            subtitleLabel.textColor = .secondaryLabelColor
-        } else {
-            layer?.backgroundColor = NSColor.clear.cgColor
-            layer?.borderWidth = 0
-            layer?.borderColor = nil
-            titleLabel.textColor = .labelColor
-            subtitleLabel.textColor = .secondaryLabelColor
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            activeDot.layer?.backgroundColor = NSColor.systemGreen.cgColor
+            if isSelectedRow {
+                layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.28).cgColor
+                layer?.borderWidth = 1
+                layer?.borderColor = NSColor.controlAccentColor.withAlphaComponent(0.55).cgColor
+                titleLabel.textColor = .labelColor
+                subtitleLabel.textColor = NSColor.labelColor.withAlphaComponent(0.75)
+            } else if isHoveredRow {
+                layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.08).cgColor
+                layer?.borderWidth = 0
+                layer?.borderColor = nil
+                titleLabel.textColor = .labelColor
+                subtitleLabel.textColor = .secondaryLabelColor
+            } else {
+                layer?.backgroundColor = NSColor.clear.cgColor
+                layer?.borderWidth = 0
+                layer?.borderColor = nil
+                titleLabel.textColor = .labelColor
+                subtitleLabel.textColor = .secondaryLabelColor
+            }
         }
     }
 
