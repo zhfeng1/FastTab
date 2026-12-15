@@ -16,6 +16,12 @@ final class TodoStore {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         fileURL = dir.appendingPathComponent("todos.json")
         load()
+        if items.contains(where: { $0.anchor?.codexTitle != nil && $0.anchor?.codexThreadID == nil }) {
+            ioQueue.async { [weak self] in
+                let index = CodexThreadIndex()
+                DispatchQueue.main.async { self?.bindMissingCodexThreads(using: index) }
+            }
+        }
     }
 
     var pendingCount: Int {
@@ -46,6 +52,20 @@ final class TodoStore {
     func remove(_ id: UUID) {
         items.removeAll { $0.id == id }
         save()
+    }
+
+    private func bindMissingCodexThreads(using index: CodexThreadIndex) {
+        var count = 0
+        for position in items.indices {
+            guard let anchor = items[position].anchor, anchor.codexThreadID == nil,
+                  let title = anchor.codexTitle, let id = index.uniqueID(for: title) else { continue }
+            items[position].anchor?.codexThreadID = id
+            count += 1
+        }
+        if count > 0 {
+            FastLog.info("Todo: bound \(count) existing Codex todo(s) to threads")
+            save()
+        }
     }
 
     private func load() {

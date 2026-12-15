@@ -16,6 +16,8 @@ final class TodoController {
     private var displayed: [TodoItem] = []
     private var capturedAnchor: TodoAnchor?
     private var captureToken = 0
+    private var waitingForCodex = false
+    private var pendingSubmit: String?
     private var editingID: UUID?
     private var userMovedSelection = false
     private var previousApp: NSRunningApplication?
@@ -37,6 +39,7 @@ final class TodoController {
         hud.onToggleDoneIndex = { [weak self] idx in self?.toggleDone(index: idx) }
         hud.onDeleteIndex = { [weak self] idx in self?.delete(index: idx) }
         hud.onEditIndex = { [weak self] idx in self?.beginEdit(index: idx) }
+        hud.onBindCodexLink = { [weak self] idx in self?.bindCodexLink(index: idx) }
         hud.onOpenSettings = { [weak self] in
             self?.hideAndRestore(restoreFocus: false)
             self?.onOpenSettings?()
@@ -60,6 +63,8 @@ final class TodoController {
     func show() {
         previousApp = NSWorkspace.shared.frontmostApplication
         capturedAnchor = nil
+        waitingForCodex = previousApp?.bundleIdentifier == CodexThreadIndex.bundleIdentifier
+        pendingSubmit = nil
         editingID = nil
         userMovedSelection = false
         displayed = store.sortedForDisplay
@@ -67,11 +72,16 @@ final class TodoController {
 
         captureToken += 1
         let token = captureToken
-        navigator.captureCurrentContext { [weak self] anchor in
+        navigator.captureCurrentContext(of: previousApp) { [weak self] anchor in
             guard let self, self.captureToken == token, self.hud.isVisible else { return }
+            self.waitingForCodex = false
             self.capturedAnchor = anchor
             self.hud.setContext(anchor?.displayText ?? "（当前应用不支持定位，仅记录文字）")
             self.applyInitialSelection()
+            if let text = self.pendingSubmit {
+                self.pendingSubmit = nil
+                if self.editingID == nil, self.hud.inputText == text { self.handleSubmit(text) }
+            }
         }
     }
 
@@ -92,6 +102,7 @@ final class TodoController {
 
     private func hideAndRestore(restoreFocus: Bool) {
         captureToken += 1
+        pendingSubmit = nil
         editingID = nil
         hud.hide()
         if restoreFocus, let app = previousApp, !app.isTerminated {
@@ -124,11 +135,19 @@ final class TodoController {
             return
         }
 
+        if waitingForCodex {
+            pendingSubmit = text
+            return
+        }
+
         if !text.isEmpty {
             let item = store.add(text: text, anchor: capturedAnchor)
-            FastLog.info("Todo added: '\(text)' anchor=\(capturedAnchor?.displayText ?? "nil")")
+            FastLog.info("Todo added: app=\(capturedAnchor?.appName ?? "nil")")
             hud.endEditing()
             refresh(keepSelectionOn: item.id)
+            if capturedAnchor?.codexTitle != nil, capturedAnchor?.codexThreadID == nil {
+                hud.showCodexBindingHint()
+            }
             return
         }
 
@@ -138,11 +157,33 @@ final class TodoController {
     private func jump(toIndex idx: Int) {
         guard idx >= 0, idx < displayed.count else { return }
         let item = displayed[idx]
+        if item.anchor?.codexTitle != nil, item.anchor?.codexThreadID == nil {
+            hud.updateSelection(index: idx)
+            hud.showCodexBindingHint()
+            return
+        }
         store.update(item.id) { $0.lastVisitedAt = Date() }
         hideAndRestore(restoreFocus: false)
         if let anchor = item.anchor {
             navigator.jump(to: anchor)
         }
+    }
+
+    private func bindCodexLink(index: Int) {
+        guard displayed.indices.contains(index),
+              displayed[index].anchor?.bundleIdentifier == CodexThreadIndex.bundleIdentifier else {
+            NSSound.beep()
+            return
+        }
+        guard let link = NSPasteboard.general.string(forType: .string),
+              let threadID = CodexThreadIndex.threadID(from: link) else {
+            hud.showCodexBindingHint()
+            return
+        }
+        let id = displayed[index].id
+        store.update(id) { $0.anchor?.codexThreadID = threadID }
+        refresh(keepSelectionOn: id)
+        hud.setContext(capturedAnchor?.displayText)
     }
 
     private func toggleDone(index idx: Int) {

@@ -9,6 +9,7 @@ final class TodoHUD: NSObject, NSTextFieldDelegate {
     var onToggleDoneIndex: ((Int) -> Void)?
     var onDeleteIndex: ((Int) -> Void)?
     var onEditIndex: ((Int) -> Void)?
+    var onBindCodexLink: ((Int) -> Void)?
     var onOpenSettings: (() -> Void)?
 
     private let panel: TodoKeyPanel
@@ -204,6 +205,10 @@ final class TodoHUD: NSObject, NSTextFieldDelegate {
         }
     }
 
+    func showCodexBindingHint() {
+        contextLabel.stringValue = "请在目标 Codex 会话按 ⌘⌥L 复制链接，再选中这条待办按 ⌘L 绑定。"
+    }
+
     func reload(items: [TodoItem], selectedIndex: Int) {
         for r in rows { r.removeFromSuperview() }
         rows.removeAll()
@@ -304,6 +309,10 @@ final class TodoHUD: NSObject, NSTextFieldDelegate {
         case (_, "e"):
             guard !rows.isEmpty, !isEditingExisting else { return true }
             onEditIndex?(selectedIndex)
+            return true
+        case (_, "l"):
+            guard !rows.isEmpty, !isEditingExisting else { return true }
+            onBindCodexLink?(selectedIndex)
             return true
         case (_, ","):
             onOpenSettings?()

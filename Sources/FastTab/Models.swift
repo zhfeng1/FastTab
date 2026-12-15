@@ -224,9 +224,20 @@ struct TodoAnchor: Codable, Equatable {
     var windowTitle: String
     var tabTitle: String?
     var url: String?
+    var codexThreadID: UUID?
+
+    var codexTitle: String? {
+        guard bundleIdentifier == CodexThreadIndex.bundleIdentifier else { return nil }
+        let title = windowTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty, title != appName, title != "Codex", title != "ChatGPT" else { return nil }
+        return title
+    }
 
     /// Short human-readable description shown in the HUD.
     var displayText: String {
+        if let codexTitle {
+            return codexThreadID == nil ? "Codex · 未绑定会话 · \(codexTitle)" : "Codex · \(codexTitle)"
+        }
         let detail = (tabTitle?.isEmpty == false ? tabTitle : nil)
             ?? (windowTitle.isEmpty ? nil : windowTitle)
         if let detail, detail != appName {
@@ -251,6 +262,10 @@ struct TodoAnchor: Codable, Equatable {
     /// Whether two anchors point at the same place (used to detect "I'm already in this todo's context").
     func isSameContext(as other: TodoAnchor) -> Bool {
         guard bundleIdentifier == other.bundleIdentifier else { return false }
+        if bundleIdentifier == CodexThreadIndex.bundleIdentifier {
+            guard let codexThreadID else { return false }
+            return codexThreadID == other.codexThreadID
+        }
         if let a = claudeChatID, let b = other.claudeChatID { return a == b }
         if let a = url, let b = other.url, !a.isEmpty, !b.isEmpty { return a == b }
         if let a = tabTitle, let b = other.tabTitle, !a.isEmpty { return a == b && windowID == other.windowID }

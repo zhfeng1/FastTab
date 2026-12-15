@@ -47,8 +47,8 @@ final class TodoNavigator {
     // MARK: - Capture
 
     /// Captures the frontmost app's current context asynchronously; completion runs on main.
-    func captureCurrentContext(completion: @escaping (TodoAnchor?) -> Void) {
-        guard let app = NSWorkspace.shared.frontmostApplication,
+    func captureCurrentContext(of app: NSRunningApplication?, completion: @escaping (TodoAnchor?) -> Void) {
+        guard let app,
               app.processIdentifier != ownPID,
               let bundleID = app.bundleIdentifier else {
             completion(nil)
@@ -62,7 +62,7 @@ final class TodoNavigator {
             let t0 = CFAbsoluteTimeGetCurrent()
             let anchor = self.capture(app: app, bundleID: bundleID, appName: appName, frontWindow: frontWindow)
             let ms = Int((CFAbsoluteTimeGetCurrent() - t0) * 1000)
-            FastLog.info("Todo capture: kind=\(anchor.kind.rawValue) app=\(appName) tab=\(anchor.tabTitle ?? "-") url=\(anchor.url ?? "-") (\(ms)ms)")
+            FastLog.info("Todo capture: kind=\(anchor.kind.rawValue) app=\(appName) codexThread=\(anchor.codexThreadID != nil) (\(ms)ms)")
             DispatchQueue.main.async {
                 completion(anchor)
             }
@@ -79,6 +79,19 @@ final class TodoNavigator {
             tabTitle: nil,
             url: nil
         )
+
+        if bundleID == CodexThreadIndex.bundleIdentifier {
+            let axApp = AXUIElementCreateApplication(app.processIdentifier)
+            AXUIElementSetMessagingTimeout(axApp, 0.25)
+            if let window = focusedWindow(axApp: axApp) {
+                anchor.windowTitle = axString(window, kAXTitleAttribute) ?? anchor.windowTitle
+                anchor.windowID = PrivateAPIs.windowID(for: window) ?? anchor.windowID
+            }
+            if let title = anchor.codexTitle {
+                anchor.codexThreadID = CodexThreadIndex().uniqueID(for: title)
+            }
+            return anchor
+        }
 
         if chromiumBundleIDs.contains(bundleID) || safariBundleIDs.contains(bundleID) {
             let isSafari = safariBundleIDs.contains(bundleID)
@@ -130,7 +143,11 @@ final class TodoNavigator {
 
     /// Brings the anchor's context to the front. Safe to call from main.
     func jump(to anchor: TodoAnchor) {
-        FastLog.info("Todo jump: kind=\(anchor.kind.rawValue) app=\(anchor.appName) tab=\(anchor.tabTitle ?? "-") url=\(anchor.url ?? "-")")
+        if anchor.bundleIdentifier == CodexThreadIndex.bundleIdentifier, let id = anchor.codexThreadID {
+            openCodexThread(id)
+            return
+        }
+        FastLog.info("Todo jump: kind=\(anchor.kind.rawValue) app=\(anchor.appName)")
         switch anchor.kind {
         case .browserTab:
             jumpToBrowserTab(anchor)
@@ -141,6 +158,27 @@ final class TodoNavigator {
             jumpToEditorTab(anchor)
         case .window:
             focusWindow(for: anchor)
+        }
+    }
+
+    private func openCodexThread(_ id: UUID) {
+        let bundleID = CodexThreadIndex.bundleIdentifier
+        let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first
+        guard let appURL = running?.bundleURL ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID),
+              let link = URL(string: "codex://threads/\(id.uuidString.lowercased())") else {
+            FastLog.info("Todo jump(codex): app unavailable")
+            NSSound.beep()
+            return
+        }
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = true
+        NSWorkspace.shared.open([link], withApplicationAt: appURL, configuration: config) { _, error in
+            if let error {
+                FastLog.info("Todo jump(codex): open failed, code=\((error as NSError).code)")
+                DispatchQueue.main.async { NSSound.beep() }
+            } else {
+                FastLog.info("Todo jump(codex): thread link opened")
+            }
         }
     }
 
