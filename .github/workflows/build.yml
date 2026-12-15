@@ -1,0 +1,62 @@
+name: Build macOS App
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write  # needed only to attach the zip to a GitHub Release on tag pushes
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    # NSGlassEffectView (macOS 26 Liquid Glass) needs the macOS 26 SDK, i.e. Xcode 26
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Build & package FastTab.app
+        run: ./scripts/build_app.sh
+
+      - name: Zip app bundle
+        id: zip
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            VERSION="$GITHUB_REF_NAME"
+          else
+            VERSION="$(git rev-parse --short HEAD)"
+          fi
+          ZIP="dist/FastTab-${VERSION}.zip"
+          # ditto keeps the bundle structure, symlinks and code signature intact
+          ditto -c -k --sequesterRsrc --keepParent dist/FastTab.app "$ZIP"
+          echo "zip=$ZIP" >> "$GITHUB_OUTPUT"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FastTab-${{ github.sha }}
+          path: ${{ steps.zip.outputs.zip }}
+          retention-days: 14
+
+      - name: Attach to GitHub Release (tags only)
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "${{ steps.zip.outputs.zip }}" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "${{ steps.zip.outputs.zip }}" --generate-notes
+          fi
