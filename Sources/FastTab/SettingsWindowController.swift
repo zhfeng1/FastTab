@@ -11,45 +11,52 @@ struct FastTabSettings {
     var windowTrigger: SwitchTrigger
     var tabTrigger: SwitchTrigger
     var launcherTrigger: SwitchTrigger
+    var todoTrigger: SwitchTrigger = .disabled
     var quickLaunchBindings: [QuickLaunchBinding]
     var mergeSameAppWindowTabs: Bool
     var fastSwitchDelayMs: Int
 
+    /// When `selected` was taken from another action, hand that action the previous trigger (double-tap-only actions get .disabled otherwise).
+    private mutating func resolveConflicts(selected: SwitchTrigger, previous: SwitchTrigger, owner: SwitchActionKind) {
+        guard selected != .disabled else { return }
+        if owner != .windows, windowTrigger == selected {
+            windowTrigger = previous
+        }
+        if owner != .tabs, tabTrigger == selected {
+            tabTrigger = previous
+        }
+        if owner != .launcher, launcherTrigger == selected {
+            launcherTrigger = (previous.isDoubleTap || previous == .disabled) ? previous : .disabled
+        }
+        if owner != .todo, todoTrigger == selected {
+            todoTrigger = (previous.isDoubleTap || previous == .disabled) ? previous : .disabled
+        }
+    }
+
     mutating func setWindowTrigger(_ selected: SwitchTrigger) {
         let previous = windowTrigger
         windowTrigger = selected
-        guard selected != .disabled else { return }
-        if tabTrigger == selected {
-            tabTrigger = previous
-        }
-        if launcherTrigger == selected {
-            launcherTrigger = previous.isDoubleTap ? previous : .disabled
-        }
+        resolveConflicts(selected: selected, previous: previous, owner: .windows)
     }
 
     mutating func setTabTrigger(_ selected: SwitchTrigger) {
         let previous = tabTrigger
         tabTrigger = selected
-        guard selected != .disabled else { return }
-        if windowTrigger == selected {
-            windowTrigger = previous
-        }
-        if launcherTrigger == selected {
-            launcherTrigger = previous.isDoubleTap ? previous : .disabled
-        }
+        resolveConflicts(selected: selected, previous: previous, owner: .tabs)
     }
 
     mutating func setLauncherTrigger(_ selected: SwitchTrigger) {
         let validSelected = (selected == .disabled || selected.isDoubleTap) ? selected : .disabled
         let previous = launcherTrigger
         launcherTrigger = validSelected
-        guard validSelected != .disabled else { return }
-        if windowTrigger == validSelected {
-            windowTrigger = previous
-        }
-        if tabTrigger == validSelected {
-            tabTrigger = previous
-        }
+        resolveConflicts(selected: validSelected, previous: previous, owner: .launcher)
+    }
+
+    mutating func setTodoTrigger(_ selected: SwitchTrigger) {
+        let validSelected = (selected == .disabled || selected.isDoubleTap) ? selected : .disabled
+        let previous = todoTrigger
+        todoTrigger = validSelected
+        resolveConflicts(selected: validSelected, previous: previous, owner: .todo)
     }
 }
 

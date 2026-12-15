@@ -95,6 +95,7 @@ enum SwitchActionKind: Equatable {
     case windows
     case tabs
     case launcher
+    case todo
 }
 
 struct QuickLaunchBinding: Codable, Equatable {
@@ -202,5 +203,75 @@ struct SwitcherItem {
     enum Payload {
         case window(WindowInfo)
         case tab(TabItemBackend)
+    }
+}
+
+// MARK: - Todo
+
+/// Where a todo was captured, so it can jump back to the exact browser tab / IDE tab / Claude conversation / window.
+struct TodoAnchor: Codable, Equatable {
+    enum Kind: String, Codable {
+        case browserTab
+        case editorTab          // JetBrains / native NSWindow tab bars
+        case claudeConversation // Claude desktop app (Electron)
+        case window
+    }
+
+    var kind: Kind
+    var bundleIdentifier: String
+    var appName: String
+    var windowID: CGWindowID
+    var windowTitle: String
+    var tabTitle: String?
+    var url: String?
+
+    /// Short human-readable description shown in the HUD.
+    var displayText: String {
+        let detail = (tabTitle?.isEmpty == false ? tabTitle : nil)
+            ?? (windowTitle.isEmpty ? nil : windowTitle)
+        if let detail, detail != appName {
+            return "\(appName) · \(detail)"
+        }
+        return appName
+    }
+
+    /// Claude conversation id parsed from a claude.ai URL ("/chat/<uuid>").
+    var claudeChatID: String? {
+        guard let url else { return nil }
+        return TodoAnchor.claudeChatID(fromURL: url)
+    }
+
+    static func claudeChatID(fromURL url: String) -> String? {
+        guard let range = url.range(of: "/chat/") else { return nil }
+        let rest = url[range.upperBound...]
+        let id = rest.prefix { $0.isLetter || $0.isNumber || $0 == "-" }
+        return id.isEmpty ? nil : String(id)
+    }
+
+    /// Whether two anchors point at the same place (used to detect "I'm already in this todo's context").
+    func isSameContext(as other: TodoAnchor) -> Bool {
+        guard bundleIdentifier == other.bundleIdentifier else { return false }
+        if let a = claudeChatID, let b = other.claudeChatID { return a == b }
+        if let a = url, let b = other.url, !a.isEmpty, !b.isEmpty { return a == b }
+        if let a = tabTitle, let b = other.tabTitle, !a.isEmpty { return a == b && windowID == other.windowID }
+        return windowID != 0 && windowID == other.windowID
+    }
+}
+
+struct TodoItem: Codable, Equatable, Identifiable {
+    let id: UUID
+    var text: String
+    var isDone: Bool
+    let createdAt: Date
+    var lastVisitedAt: Date
+    var anchor: TodoAnchor?
+
+    init(text: String, anchor: TodoAnchor?) {
+        self.id = UUID()
+        self.text = text
+        self.isDone = false
+        self.createdAt = Date()
+        self.lastVisitedAt = Date()
+        self.anchor = anchor
     }
 }

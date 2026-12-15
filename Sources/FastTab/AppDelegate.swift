@@ -8,6 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var switcherController: SwitcherController!
     private var hotkeyManager: HotkeyManager!
     private var settingsWindowController: SettingsWindowController!
+    private var todoController: TodoController!
 
     private var permissionTimer: Timer?
 
@@ -16,6 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let kWindowTrigger = "fasttab.windowTrigger"
     private let kTabTrigger = "fasttab.tabTrigger"
     private let kLauncherTrigger = "fasttab.launcherTrigger"
+    private let kTodoTrigger = "fasttab.todoTrigger"
     private let kQuickLaunchBindings = "fasttab.quickLaunchBindings"
     private let kMergeSameAppWindowTabs = "fasttab.mergeSameAppWindowTabs"
     private let kFastSwitchDelay = "fasttab.fastSwitchDelayMs.v2"
@@ -27,6 +29,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var windowTriggerMenuItem: NSMenuItem!
     private var tabTriggerMenuItem: NSMenuItem!
     private var launcherTriggerMenuItem: NSMenuItem!
+    private var todoTriggerMenuItem: NSMenuItem!
+    private var openTodoMenuItem: NSMenuItem!
     private var mergeTabsMenuItem: NSMenuItem!
     private var fastSwitchMenuItem: NSMenuItem!
 
@@ -54,11 +58,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.openQuickLaunchSettingsWindow()
         }
 
+        todoController = TodoController(windowTracker: windowTracker, tabProviderManager: tabProviderManager)
+        todoController.onOpenSettings = { [weak self] in
+            self?.openSettingsWindow()
+        }
+        todoController.onPendingCountChanged = { [weak self] _ in
+            self?.refreshTodoMenu()
+        }
+        switcherController.todoController = todoController
+
         hotkeyManager = HotkeyManager()
         hotkeyManager.delegate = switcherController
         hotkeyManager.windowTrigger = initialSettings.windowTrigger
         hotkeyManager.tabTrigger = initialSettings.tabTrigger
         hotkeyManager.launcherTrigger = initialSettings.launcherTrigger
+        hotkeyManager.todoTrigger = initialSettings.todoTrigger
 
         settingsWindowController = SettingsWindowController(settings: initialSettings)
         settingsWindowController.onSettingsChanged = { [weak self] updated in
@@ -79,7 +93,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         setupStatusBar()
         ensurePermissionsAndStart()
-        FastLog.info("FastTab launched (axTrusted=\(AXIsProcessTrusted()), win=\(initialSettings.windowTrigger.rawValue), tab=\(initialSettings.tabTrigger.rawValue), launcher=\(initialSettings.launcherTrigger.rawValue), bindings=\(initialSettings.quickLaunchBindings.count), delay=\(initialSettings.fastSwitchDelayMs)ms)")
+        FastLog.info("FastTab launched (axTrusted=\(AXIsProcessTrusted()), win=\(initialSettings.windowTrigger.rawValue), tab=\(initialSettings.tabTrigger.rawValue), launcher=\(initialSettings.launcherTrigger.rawValue), todo=\(initialSettings.todoTrigger.rawValue), todos=\(todoController.store.items.count), bindings=\(initialSettings.quickLaunchBindings.count), delay=\(initialSettings.fastSwitchDelayMs)ms)")
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -126,6 +140,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             launcherTrigger = preferredOrder.first(where: { $0 != windowTrigger && $0 != tabTrigger }) ?? .disabled
         }
 
+        let todoTrigger: SwitchTrigger
+        if let raw = defaults.string(forKey: kTodoTrigger),
+           let parsed = SwitchTrigger(rawValue: raw),
+           (parsed.isDoubleTap || parsed == .disabled),
+           parsed == .disabled || (parsed != windowTrigger && parsed != tabTrigger && parsed != launcherTrigger) {
+            todoTrigger = parsed
+        } else {
+            // Default to double-tap Control; double-tap Shift is avoided because JetBrains uses it for Search Everywhere
+            let preferredOrder: [SwitchTrigger] = [.doubleControl, .doubleOption, .doubleCommand]
+            todoTrigger = preferredOrder.first(where: { $0 != windowTrigger && $0 != tabTrigger && $0 != launcherTrigger }) ?? .disabled
+        }
+
         var quickLaunchBindings: [QuickLaunchBinding] = []
         if let data = defaults.data(forKey: kQuickLaunchBindings),
            let decoded = try? JSONDecoder().decode([QuickLaunchBinding].self, from: data) {
@@ -136,6 +162,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             windowTrigger: windowTrigger,
             tabTrigger: tabTrigger,
             launcherTrigger: launcherTrigger,
+            todoTrigger: todoTrigger,
             quickLaunchBindings: quickLaunchBindings,
             mergeSameAppWindowTabs: defaults.bool(forKey: kMergeSameAppWindowTabs),
             fastSwitchDelayMs: defaults.integer(forKey: kFastSwitchDelay)
@@ -147,11 +174,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !normalized.launcherTrigger.isDoubleTap && normalized.launcherTrigger != .disabled {
             normalized.launcherTrigger = .disabled
         }
+        if !normalized.todoTrigger.isDoubleTap && normalized.todoTrigger != .disabled {
+            normalized.todoTrigger = .disabled
+        }
         normalized.quickLaunchBindings.sort { QuickLaunchKey.sortOrder($0.key) < QuickLaunchKey.sortOrder($1.key) }
 
         UserDefaults.standard.set(normalized.windowTrigger.rawValue, forKey: kWindowTrigger)
         UserDefaults.standard.set(normalized.tabTrigger.rawValue, forKey: kTabTrigger)
         UserDefaults.standard.set(normalized.launcherTrigger.rawValue, forKey: kLauncherTrigger)
+        UserDefaults.standard.set(normalized.todoTrigger.rawValue, forKey: kTodoTrigger)
         UserDefaults.standard.set(normalized.mergeSameAppWindowTabs, forKey: kMergeSameAppWindowTabs)
         UserDefaults.standard.set(normalized.fastSwitchDelayMs, forKey: kFastSwitchDelay)
         if let encoded = try? JSONEncoder().encode(normalized.quickLaunchBindings) {
@@ -161,6 +192,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hotkeyManager.windowTrigger = normalized.windowTrigger
         hotkeyManager.tabTrigger = normalized.tabTrigger
         hotkeyManager.launcherTrigger = normalized.launcherTrigger
+        hotkeyManager.todoTrigger = normalized.todoTrigger
         tabProviderManager.mergeAllWindows = normalized.mergeSameAppWindowTabs
         switcherController.fastSwitchDelayMs = normalized.fastSwitchDelayMs
         switcherController.quickLaunchBindings = normalized.quickLaunchBindings
@@ -191,6 +223,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 item.state = (item.representedObject as? String) == s.launcherTrigger.rawValue ? .on : .off
             }
         }
+        todoTriggerMenuItem?.title = "待办清单：\(s.todoTrigger.displayName)"
+        if let sub = todoTriggerMenuItem?.submenu {
+            for item in sub.items {
+                item.state = (item.representedObject as? String) == s.todoTrigger.rawValue ? .on : .off
+            }
+        }
+        refreshTodoMenu()
     }
 
     // MARK: - Menu Bar UI
@@ -215,6 +254,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         settingsItem.target = self
         menu.addItem(settingsItem)
 
+        openTodoMenuItem = NSMenuItem(title: "打开待办清单", action: #selector(openTodoPanel), keyEquivalent: "")
+        openTodoMenuItem.target = self
+        menu.addItem(openTodoMenuItem)
+
         permissionMenuItem = NSMenuItem(title: "检查辅助功能权限...", action: #selector(openAccessibilitySettings), keyEquivalent: "")
         permissionMenuItem.target = self
         menu.addItem(permissionMenuItem)
@@ -232,6 +275,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         launcherTriggerMenuItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
         launcherTriggerMenuItem.submenu = makeTriggerSubmenu(choices: doubleTapChoices, action: #selector(selectLauncherTriggerFromMenu(_:)))
         menu.addItem(launcherTriggerMenuItem)
+
+        todoTriggerMenuItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        todoTriggerMenuItem.submenu = makeTriggerSubmenu(choices: doubleTapChoices, action: #selector(selectTodoTriggerFromMenu(_:)))
+        menu.addItem(todoTriggerMenuItem)
 
         refreshTriggerMenus(settings: loadSettings())
 
@@ -374,6 +421,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         applySettings(s)
     }
 
+    @objc private func selectTodoTriggerFromMenu(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let selected = SwitchTrigger(rawValue: raw) else { return }
+        var s = loadSettings()
+        s.setTodoTrigger(selected)
+        applySettings(s)
+    }
+
+    @objc private func openTodoPanel() {
+        // Defer so the status menu finishes closing and the previous app is frontmost again
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            self?.todoController.show()
+        }
+    }
+
+    private func refreshTodoMenu() {
+        guard let todoController else { return }
+        let pending = todoController.store.pendingCount
+        openTodoMenuItem?.title = pending > 0 ? "打开待办清单（\(pending) 项未完成）" : "打开待办清单"
+    }
+
     @objc private func toggleMergeSameAppWindowTabs() {
         var s = loadSettings()
         s.mergeSameAppWindowTabs.toggle()
@@ -398,7 +466,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func runDelayedDiagnosis() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in
             guard let self else { return }
-            let report = self.tabProviderManager.diagnoseFrontmostApp()
+            var report = self.tabProviderManager.diagnoseFrontmostApp()
+            if let front = NSWorkspace.shared.frontmostApplication,
+               TodoNavigator.isClaudeApp(bundleIdentifier: front.bundleIdentifier ?? "", appName: front.localizedName) {
+                report += "\n\n" + self.todoController.diagnoseClaude(app: front)
+            }
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(report, forType: .string)
 

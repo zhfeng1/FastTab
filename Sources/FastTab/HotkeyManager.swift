@@ -24,6 +24,7 @@ final class HotkeyManager {
     var windowTrigger: SwitchTrigger = .commandTab
     var tabTrigger: SwitchTrigger = .optionTab
     var launcherTrigger: SwitchTrigger = .doubleOption
+    var todoTrigger: SwitchTrigger = .doubleControl
 
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
@@ -239,6 +240,7 @@ final class HotkeyManager {
         if windowTrigger == trigger { return .windows }
         if tabTrigger == trigger { return .tabs }
         if launcherTrigger.isDoubleTap && launcherTrigger == trigger { return .launcher }
+        if todoTrigger.isDoubleTap && todoTrigger == trigger { return .todo }
         return nil
     }
 

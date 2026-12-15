@@ -13,6 +13,8 @@ final class SwitcherController: HotkeyManagerDelegate {
     var quickLaunchBindings: [QuickLaunchBinding] = []
     var onOpenSettings: (() -> Void)?
     var onOpenQuickLaunchSettings: (() -> Void)?
+    /// Todo panel (owned by AppDelegate); opened by its own double-tap trigger and closed when any other HUD opens.
+    var todoController: TodoController?
 
     private var sessionActive: Bool = false
     private var launcherActive: Bool = false
@@ -67,6 +69,13 @@ final class SwitcherController: HotkeyManagerDelegate {
     // MARK: - HotkeyManagerDelegate (called on Main RunLoop from CGEventTap)
 
     func hotkeyDidTrigger(action: SwitchActionKind, trigger: SwitchTrigger, reverse: Bool) {
+        if action == .todo {
+            if sessionActive || launcherActive { cancelSession() }
+            todoController?.toggle()
+            return
+        }
+        todoController?.dismiss()
+
         // Double-tapping the same trigger again while its sticky HUD is already open dismisses it cleanly
         if trigger.isDoubleTap, (sessionActive || launcherActive), sessionTrigger == trigger {
             cancelSession()
@@ -83,6 +92,8 @@ final class SwitcherController: HotkeyManagerDelegate {
         case .launcher:
             guard trigger.isDoubleTap else { return }
             triggerQuickLauncher(trigger: trigger)
+        case .todo:
+            break
         }
     }
 
