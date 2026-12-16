@@ -11,6 +11,7 @@ final class TodoHUD: NSObject, NSTextFieldDelegate {
     var onEditIndex: ((Int) -> Void)?
     var onBindCodexLink: ((Int) -> Void)?
     var onOpenSettings: (() -> Void)?
+    var onSelectionMoved: (() -> Void)?
 
     private let panel: TodoKeyPanel
     private let rootContentView = NSView()
@@ -21,12 +22,15 @@ final class TodoHUD: NSObject, NSTextFieldDelegate {
     private let inputField = NSTextField(string: "")
     private let scrollView = NSScrollView()
     private let listContainer = TodoFlippedView()
-    private let emptyLabel = NSTextField(labelWithString: "还没有待办 · 输入内容后按 Enter 新增")
+    private let emptyLabel = NSTextField(labelWithString: "还没有待办 · 确认或输入标题后按 Enter 新增")
 
     private var rows: [TodoRowView] = []
     private(set) var selectedIndex: Int = 0
     private var globalClickMonitor: Any?
     private var isEditingExisting = false
+    private var isAutoFilled = false
+    private var hasUserEditedInput = false
+    private var isUpdatingInputProgrammatically = false
 
     private let panelWidth: CGFloat = 600
     private let headerHeight: CGFloat = 38
@@ -36,7 +40,7 @@ final class TodoHUD: NSObject, NSTextFieldDelegate {
     private let listPadding: CGFloat = 8
 
     private let defaultHint = "Enter 新增/跳转 · ↑↓ 选择 · ⌘D 完成 · ⌘E 编辑 · ⌘⌫ 删除 · Esc"
-    private let defaultPlaceholder = "输入新待办，按 Enter 记录（会绑定当前页签/对话）"
+    private let defaultPlaceholder = "输入新待办，按 Enter 记录（清空后按 Enter 跳转选中项）"
 
     var isVisible: Bool { panel.isVisible }
 
@@ -181,7 +185,9 @@ final class TodoHUD: NSObject, NSTextFieldDelegate {
 
     func show(items: [TodoItem], selectedIndex: Int, contextText: String?) {
         isEditingExisting = false
-        inputField.stringValue = ""
+        isAutoFilled = false
+        hasUserEditedInput = false
+        setInputString("", selectAll: false)
         inputField.placeholderString = defaultPlaceholder
         setContext(contextText)
         reload(items: items, selectedIndex: selectedIndex)
@@ -190,6 +196,23 @@ final class TodoHUD: NSObject, NSTextFieldDelegate {
         panel.orderFrontRegardless()
         panel.makeFirstResponder(inputField)
         installClickMonitor()
+    }
+
+    /// Prefills the input field with a suggested title if the user hasn't started typing or editing yet.
+    /// Selects all text so pressing Enter immediately records it, typing replaces it, and arrow keys refine it.
+    func prefillTitle(_ title: String) {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              !isEditingExisting,
+              !hasUserEditedInput,
+              inputField.stringValue.isEmpty else {
+            return
+        }
+        if let textView = inputField.currentEditor() as? NSTextView, textView.hasMarkedText() {
+            return
+        }
+        setInputString(trimmed, selectAll: true)
+        isAutoFilled = true
     }
 
     func hide() {
@@ -250,7 +273,9 @@ final class TodoHUD: NSObject, NSTextFieldDelegate {
 
     func beginEditing(text: String) {
         isEditingExisting = true
-        inputField.stringValue = text
+        isAutoFilled = false
+        hasUserEditedInput = true
+        setInputString(text, selectAll: false)
         inputField.placeholderString = "编辑待办 · Enter 保存 · Esc 放弃"
         panel.makeFirstResponder(inputField)
         inputField.currentEditor()?.selectedRange = NSRange(location: (text as NSString).length, length: 0)
@@ -258,13 +283,38 @@ final class TodoHUD: NSObject, NSTextFieldDelegate {
 
     func endEditing() {
         isEditingExisting = false
-        inputField.stringValue = ""
+        isAutoFilled = false
+        hasUserEditedInput = false
+        setInputString("", selectAll: false)
         inputField.placeholderString = defaultPlaceholder
+    }
+
+    private func setInputString(_ text: String, selectAll: Bool) {
+        isUpdatingInputProgrammatically = true
+        inputField.stringValue = text
+        if let editor = inputField.currentEditor() {
+            if editor.string != text {
+                editor.string = text
+            }
+            if selectAll {
+                editor.selectedRange = NSRange(location: 0, length: (text as NSString).length)
+            }
+        } else if selectAll {
+            panel.makeFirstResponder(inputField)
+            inputField.selectText(nil)
+        }
+        isUpdatingInputProgrammatically = false
     }
 
     var isEditing: Bool { isEditingExisting }
 
     // MARK: - Keyboard
+
+    func controlTextDidChange(_ obj: Notification) {
+        guard !isUpdatingInputProgrammatically else { return }
+        hasUserEditedInput = true
+        isAutoFilled = false
+    }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
         switch commandSelector {
@@ -287,7 +337,12 @@ final class TodoHUD: NSObject, NSTextFieldDelegate {
 
     private func moveSelection(by delta: Int) {
         guard !rows.isEmpty else { return }
+        if isAutoFilled && !isEditingExisting {
+            setInputString("", selectAll: false)
+            isAutoFilled = false
+        }
         updateSelection(index: (selectedIndex + delta + rows.count) % rows.count)
+        onSelectionMoved?()
     }
 
     /// ⌘-shortcuts; returns true when handled.

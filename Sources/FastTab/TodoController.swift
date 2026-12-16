@@ -44,6 +44,9 @@ final class TodoController {
             self?.hideAndRestore(restoreFocus: false)
             self?.onOpenSettings?()
         }
+        hud.onSelectionMoved = { [weak self] in
+            self?.userMovedSelection = true
+        }
     }
 
     func diagnoseClaude(app: NSRunningApplication) -> String {
@@ -77,6 +80,9 @@ final class TodoController {
             self.waitingForCodex = false
             self.capturedAnchor = anchor
             self.hud.setContext(anchor?.displayText ?? "（当前应用不支持定位，仅记录文字）")
+            if let anchor, !self.userMovedSelection, self.editingID == nil, self.pendingSubmit == nil {
+                self.hud.prefillTitle(anchor.suggestedTitle)
+            }
             self.applyInitialSelection()
             if let text = self.pendingSubmit {
                 self.pendingSubmit = nil

@@ -246,6 +246,21 @@ struct TodoAnchor: Codable, Equatable {
         return appName
     }
 
+    /// Default title prefilled in the todo input field when capturing this context.
+    var suggestedTitle: String {
+        if let codexTitle {
+            return codexTitle
+        }
+        if let tab = tabTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !tab.isEmpty {
+            return tab
+        }
+        let win = windowTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !win.isEmpty {
+            return win
+        }
+        return appName
+    }
+
     /// Claude conversation id parsed from a claude.ai URL ("/chat/<uuid>").
     var claudeChatID: String? {
         guard let url else { return nil }
