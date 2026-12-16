@@ -49,32 +49,7 @@ final class SwitcherHUD {
         panel.ignoresMouseEvents = false
         panel.isMovable = false
 
-        let bounds = NSRect(x: 0, y: 0, width: panelWidth, height: 200)
-        rootContentView.frame = bounds
-        rootContentView.autoresizingMask = [.width, .height]
-
-        if #available(macOS 26.0, *) {
-            let glassView = NSGlassEffectView(frame: bounds)
-            glassView.autoresizingMask = [.width, .height]
-            glassView.style = .regular
-            glassView.cornerRadius = 22
-            glassView.contentView = rootContentView
-            panel.contentView = glassView
-        } else {
-            let effectView = NSVisualEffectView(frame: bounds)
-            effectView.autoresizingMask = [.width, .height]
-            effectView.material = .hudWindow
-            effectView.blendingMode = .behindWindow
-            effectView.state = .active
-            effectView.wantsLayer = true
-            effectView.layer?.cornerRadius = 18
-            effectView.layer?.masksToBounds = true
-            effectView.layer?.borderWidth = 1
-            effectView.layer?.borderColor = NSColor.white.withAlphaComponent(0.16).cgColor
-            effectView.addSubview(rootContentView)
-            panel.contentView = effectView
-        }
-
+        panel.installHUDContent(rootContentView)
         setupLayout()
     }
 

@@ -39,7 +39,7 @@ final class TodoHUD: NSObject, NSTextFieldDelegate {
     private let maxVisibleRows = 8
     private let listPadding: CGFloat = 8
 
-    private let defaultHint = "Enter 新增/跳转 · ↑↓ 选择 · ⌘D 完成 · ⌘E 编辑 · ⌘⌫ 删除 · Esc"
+    private let defaultHint = "Enter 新增/跳转 · 悬停或 ↑↓ 选择 · ⌘D 完成 · ⌘E 编辑 · ⌘⌫ 删除 · Esc"
     private let defaultPlaceholder = "输入新待办，按 Enter 记录（清空后按 Enter 跳转选中项）"
 
     var isVisible: Bool { panel.isVisible }
@@ -65,36 +65,15 @@ final class TodoHUD: NSObject, NSTextFieldDelegate {
         panel.hidesOnDeactivate = false
         panel.isMovable = false
         panel.becomesKeyOnlyIfNeeded = false
+        panel.acceptsMouseMovedEvents = true
+        panel.onMouseMoved = { [weak self] location in
+            self?.selectRow(under: location)
+        }
         panel.onCommandKey = { [weak self] event in
             self?.handleCommandKey(event) ?? false
         }
 
-        let bounds = NSRect(x: 0, y: 0, width: panelWidth, height: 200)
-        rootContentView.frame = bounds
-        rootContentView.autoresizingMask = [.width, .height]
-
-        if #available(macOS 26.0, *) {
-            let glassView = NSGlassEffectView(frame: bounds)
-            glassView.autoresizingMask = [.width, .height]
-            glassView.style = .regular
-            glassView.cornerRadius = 22
-            glassView.contentView = rootContentView
-            panel.contentView = glassView
-        } else {
-            let effectView = NSVisualEffectView(frame: bounds)
-            effectView.autoresizingMask = [.width, .height]
-            effectView.material = .hudWindow
-            effectView.blendingMode = .behindWindow
-            effectView.state = .active
-            effectView.wantsLayer = true
-            effectView.layer?.cornerRadius = 18
-            effectView.layer?.masksToBounds = true
-            effectView.layer?.borderWidth = 1
-            effectView.layer?.borderColor = NSColor.white.withAlphaComponent(0.16).cgColor
-            effectView.addSubview(rootContentView)
-            panel.contentView = effectView
-        }
-
+        panel.installHUDContent(rootContentView)
         setupLayout()
     }
 
@@ -136,6 +115,9 @@ final class TodoHUD: NSObject, NSTextFieldDelegate {
         scrollView.scrollerStyle = .overlay
         scrollView.borderType = .noBorder
         scrollView.documentView = listContainer
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(listDidScroll(_:)), name: NSScrollView.didLiveScrollNotification, object: scrollView
+        )
 
         emptyLabel.font = NSFont.systemFont(ofSize: 12.5, weight: .medium)
         emptyLabel.textColor = .tertiaryLabelColor
@@ -259,16 +241,19 @@ final class TodoHUD: NSObject, NSTextFieldDelegate {
         updateSelection(index: selectedIndex)
     }
 
-    func updateSelection(index: Int) {
+    func updateSelection(index: Int, scrollToVisible: Bool = true) {
         guard !rows.isEmpty else {
             selectedIndex = 0
             return
         }
-        selectedIndex = max(0, min(index, rows.count - 1))
-        for (i, r) in rows.enumerated() {
-            r.setSelected(i == selectedIndex)
+        if rows.indices.contains(selectedIndex) {
+            rows[selectedIndex].setSelected(false)
         }
-        listContainer.scrollToVisible(rows[selectedIndex].frame.insetBy(dx: 0, dy: -listPadding))
+        selectedIndex = max(0, min(index, rows.count - 1))
+        rows[selectedIndex].setSelected(true)
+        if scrollToVisible {
+            listContainer.scrollToVisible(rows[selectedIndex].frame.insetBy(dx: 0, dy: -listPadding))
+        }
     }
 
     func beginEditing(text: String) {
@@ -337,11 +322,30 @@ final class TodoHUD: NSObject, NSTextFieldDelegate {
 
     private func moveSelection(by delta: Int) {
         guard !rows.isEmpty else { return }
+        moveSelection(to: (selectedIndex + delta + rows.count) % rows.count, scrollToVisible: true)
+    }
+
+    @objc private func listDidScroll(_ notification: Notification) {
+        selectRow(under: panel.mouseLocationOutsideOfEventStream)
+    }
+
+    private func selectRow(under location: NSPoint) {
+        guard panel.isVisible, !isEditingExisting else { return }
+        let point = listContainer.convert(location, from: nil)
+        let index = Int((point.y - listPadding) / rowHeight)
+        guard listContainer.visibleRect.contains(point), rows.indices.contains(index),
+              rows[index].frame.contains(point) else { return }
+        moveSelection(to: index, scrollToVisible: false)
+    }
+
+    private func moveSelection(to index: Int, scrollToVisible: Bool) {
         if isAutoFilled && !isEditingExisting {
             setInputString("", selectAll: false)
             isAutoFilled = false
         }
-        updateSelection(index: (selectedIndex + delta + rows.count) % rows.count)
+        if selectedIndex != index {
+            updateSelection(index: index, scrollToVisible: scrollToVisible)
+        }
         onSelectionMoved?()
     }
 
@@ -423,9 +427,17 @@ final class TodoHUD: NSObject, NSTextFieldDelegate {
 /// Borderless panels refuse key status by default; the todo panel needs it for text input.
 private final class TodoKeyPanel: NSPanel {
     var onCommandKey: ((NSEvent) -> Bool)?
+    var onMouseMoved: ((NSPoint) -> Void)?
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .mouseMoved {
+            onMouseMoved?(event.locationInWindow)
+        }
+        super.sendEvent(event)
+    }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if onCommandKey?(event) == true { return true }
