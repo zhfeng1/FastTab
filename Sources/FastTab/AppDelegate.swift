@@ -73,6 +73,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hotkeyManager.tabTrigger = initialSettings.tabTrigger
         hotkeyManager.launcherTrigger = initialSettings.launcherTrigger
         hotkeyManager.todoTrigger = initialSettings.todoTrigger
+        todoController.trigger = initialSettings.todoTrigger
 
         settingsWindowController = SettingsWindowController(settings: initialSettings)
         settingsWindowController.onSettingsChanged = { [weak self] updated in
@@ -193,6 +194,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hotkeyManager.tabTrigger = normalized.tabTrigger
         hotkeyManager.launcherTrigger = normalized.launcherTrigger
         hotkeyManager.todoTrigger = normalized.todoTrigger
+        todoController.trigger = normalized.todoTrigger
         tabProviderManager.mergeAllWindows = normalized.mergeSameAppWindowTabs
         switcherController.fastSwitchDelayMs = normalized.fastSwitchDelayMs
         switcherController.quickLaunchBindings = normalized.quickLaunchBindings

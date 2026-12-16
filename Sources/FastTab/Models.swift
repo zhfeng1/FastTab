@@ -210,6 +210,14 @@ struct SwitcherItem {
 
 /// Where a todo was captured, so it can jump back to the exact browser tab / IDE tab / Claude conversation / window.
 struct TodoAnchor: Codable, Equatable {
+    enum Identity: Hashable {
+        case page(String)
+        case codex(UUID)
+        case unboundCodex(String)
+        case claude(String)
+        case editor(String, CGWindowID, String)
+    }
+
     enum Kind: String, Codable {
         case browserTab
         case editorTab          // JetBrains / native NSWindow tab bars
@@ -231,6 +239,31 @@ struct TodoAnchor: Codable, Equatable {
         let title = windowTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty, title != appName, title != "Codex", title != "ChatGPT" else { return nil }
         return title
+    }
+
+    var identity: Identity? {
+        if bundleIdentifier == CodexThreadIndex.bundleIdentifier {
+            if let codexThreadID { return .codex(codexThreadID) }
+            return codexTitle.map(Identity.unboundCodex)
+        }
+        switch kind {
+        case .browserTab:
+            guard let url, !url.isEmpty else { return nil }
+            guard var parts = URLComponents(string: url), let scheme = parts.scheme?.lowercased(),
+                  scheme == "http" || scheme == "https" else { return .page(url) }
+            parts.scheme = scheme
+            parts.host = parts.host?.lowercased()
+            if parts.port == (scheme == "https" ? 443 : 80) { parts.port = nil }
+            if parts.path.isEmpty { parts.path = "/" }
+            return .page(parts.string ?? url)
+        case .claudeConversation:
+            return claudeChatID.map(Identity.claude)
+        case .editorTab:
+            guard windowID != 0, let tabTitle, !tabTitle.isEmpty else { return nil }
+            return .editor(bundleIdentifier, windowID, tabTitle)
+        case .window:
+            return nil
+        }
     }
 
     /// Short human-readable description shown in the HUD.
@@ -277,11 +310,8 @@ struct TodoAnchor: Codable, Equatable {
     /// Whether two anchors point at the same place (used to detect "I'm already in this todo's context").
     func isSameContext(as other: TodoAnchor) -> Bool {
         guard bundleIdentifier == other.bundleIdentifier else { return false }
-        if bundleIdentifier == CodexThreadIndex.bundleIdentifier {
-            guard let codexThreadID else { return false }
-            return codexThreadID == other.codexThreadID
-        }
-        if let a = claudeChatID, let b = other.claudeChatID { return a == b }
+        if let identity { return identity == other.identity }
+        if bundleIdentifier == CodexThreadIndex.bundleIdentifier { return false }
         if let a = url, let b = other.url, !a.isEmpty, !b.isEmpty { return a == b }
         if let a = tabTitle, let b = other.tabTitle, !a.isEmpty { return a == b && windowID == other.windowID }
         return windowID != 0 && windowID == other.windowID
@@ -291,10 +321,21 @@ struct TodoAnchor: Codable, Equatable {
 struct TodoItem: Codable, Equatable, Identifiable {
     let id: UUID
     var text: String
-    var isDone: Bool
+    private(set) var isDone: Bool
+    private(set) var completedAt: Date?
     let createdAt: Date
     var lastVisitedAt: Date
     var anchor: TodoAnchor?
+
+    var archiveAt: Date? {
+        guard isDone else { return nil }
+        return completedAt?.addingTimeInterval(10 * 60) ?? .distantPast
+    }
+
+    mutating func setDone(_ done: Bool) {
+        isDone = done
+        completedAt = done ? Date() : nil
+    }
 
     init(text: String, anchor: TodoAnchor?) {
         self.id = UUID()

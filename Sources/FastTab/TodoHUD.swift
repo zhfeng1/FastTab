@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 
 /// Floating todo panel: a text field on top (type + Enter = add) and the todo list below (Enter on empty field = jump back).
 /// The panel is non-activating but can become key, so typing works without stealing activation from the current app.
@@ -7,7 +8,7 @@ final class TodoHUD: NSObject, NSTextFieldDelegate {
     var onCancel: (() -> Void)?
     var onActivateIndex: ((Int) -> Void)?
     var onToggleDoneIndex: ((Int) -> Void)?
-    var onDeleteIndex: ((Int) -> Void)?
+    var onToggleArchive: (() -> Void)?
     var onEditIndex: ((Int) -> Void)?
     var onBindCodexLink: ((Int) -> Void)?
     var onOpenSettings: (() -> Void)?
@@ -18,15 +19,20 @@ final class TodoHUD: NSObject, NSTextFieldDelegate {
     private let headerBadge = NSTextField(labelWithString: "待办")
     private let headerCountLabel = NSTextField(labelWithString: "")
     private let headerHintLabel = NSTextField(labelWithString: "")
+    private let archiveButton = NSButton(title: "", target: nil, action: nil)
+    private let divider = NSBox()
+    private lazy var dividerTop = divider.topAnchor.constraint(equalTo: rootContentView.topAnchor)
     private let contextLabel = NSTextField(labelWithString: "")
     private let inputField = NSTextField(string: "")
     private let scrollView = NSScrollView()
     private let listContainer = TodoFlippedView()
-    private let emptyLabel = NSTextField(labelWithString: "还没有待办 · 确认或输入标题后按 Enter 新增")
+    private let emptyLabel = NSTextField(labelWithString: "")
 
     private var rows: [TodoRowView] = []
     private(set) var selectedIndex: Int = 0
     private var globalClickMonitor: Any?
+    private var showingArchive = false
+    private var archiveShortcut = ""
     private var isEditingExisting = false
     private var isAutoFilled = false
     private var hasUserEditedInput = false
@@ -39,7 +45,7 @@ final class TodoHUD: NSObject, NSTextFieldDelegate {
     private let maxVisibleRows = 8
     private let listPadding: CGFloat = 8
 
-    private let defaultHint = "Enter 新增/跳转 · 悬停或 ↑↓ 选择 · ⌘D 完成 · ⌘E 编辑 · ⌘⌫ 删除 · Esc"
+    private let defaultHint = "Enter 新增/跳转 · 悬停或 ↑↓ 选择 · ⌘D 完成 · ⌘E 编辑"
     private let defaultPlaceholder = "输入新待办，按 Enter 记录（清空后按 Enter 跳转选中项）"
 
     var isVisible: Bool { panel.isVisible }
@@ -72,13 +78,16 @@ final class TodoHUD: NSObject, NSTextFieldDelegate {
         panel.onCommandKey = { [weak self] event in
             self?.handleCommandKey(event) ?? false
         }
+        panel.onArchiveKey = { [weak self] event in
+            self?.handleArchiveKey(event) ?? false
+        }
 
         panel.installHUDContent(rootContentView)
         setupLayout()
     }
 
     private func setupLayout() {
-        for v in [headerBadge, headerCountLabel, headerHintLabel, contextLabel, inputField, scrollView, emptyLabel] as [NSView] {
+        for v in [headerBadge, headerCountLabel, headerHintLabel, archiveButton, contextLabel, inputField, scrollView, emptyLabel, divider] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             rootContentView.addSubview(v)
         }
@@ -94,6 +103,12 @@ final class TodoHUD: NSObject, NSTextFieldDelegate {
         headerHintLabel.textColor = .tertiaryLabelColor
         headerHintLabel.alignment = .right
         headerHintLabel.lineBreakMode = .byTruncatingHead
+
+        archiveButton.target = self
+        archiveButton.action = #selector(toggleArchive)
+        archiveButton.bezelStyle = .inline
+        archiveButton.controlSize = .small
+        archiveButton.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         contextLabel.font = NSFont.systemFont(ofSize: 11, weight: .regular)
         contextLabel.textColor = .secondaryLabelColor
@@ -123,10 +138,7 @@ final class TodoHUD: NSObject, NSTextFieldDelegate {
         emptyLabel.textColor = .tertiaryLabelColor
         emptyLabel.alignment = .center
 
-        let divider = NSBox()
         divider.boxType = .separator
-        divider.translatesAutoresizingMaskIntoConstraints = false
-        rootContentView.addSubview(divider)
 
         NSLayoutConstraint.activate([
             headerBadge.leadingAnchor.constraint(equalTo: rootContentView.leadingAnchor, constant: 18),
@@ -135,7 +147,9 @@ final class TodoHUD: NSObject, NSTextFieldDelegate {
             headerCountLabel.leadingAnchor.constraint(equalTo: headerBadge.trailingAnchor, constant: 8),
             headerCountLabel.centerYAnchor.constraint(equalTo: headerBadge.centerYAnchor),
 
-            headerHintLabel.trailingAnchor.constraint(equalTo: rootContentView.trailingAnchor, constant: -18),
+            archiveButton.trailingAnchor.constraint(equalTo: rootContentView.trailingAnchor, constant: -16),
+            archiveButton.centerYAnchor.constraint(equalTo: headerBadge.centerYAnchor),
+            headerHintLabel.trailingAnchor.constraint(equalTo: archiveButton.leadingAnchor, constant: -10),
             headerHintLabel.centerYAnchor.constraint(equalTo: headerBadge.centerYAnchor),
             headerHintLabel.leadingAnchor.constraint(greaterThanOrEqualTo: headerCountLabel.trailingAnchor, constant: 12),
 
@@ -148,7 +162,7 @@ final class TodoHUD: NSObject, NSTextFieldDelegate {
             contextLabel.leadingAnchor.constraint(equalTo: rootContentView.leadingAnchor, constant: 20),
             contextLabel.trailingAnchor.constraint(equalTo: rootContentView.trailingAnchor, constant: -20),
 
-            divider.topAnchor.constraint(equalTo: rootContentView.topAnchor, constant: headerHeight + inputAreaHeight),
+            dividerTop,
             divider.leadingAnchor.constraint(equalTo: rootContentView.leadingAnchor, constant: 14),
             divider.trailingAnchor.constraint(equalTo: rootContentView.trailingAnchor, constant: -14),
             divider.heightAnchor.constraint(equalToConstant: 1),
@@ -165,14 +179,15 @@ final class TodoHUD: NSObject, NSTextFieldDelegate {
 
     // MARK: - Public API
 
-    func show(items: [TodoItem], selectedIndex: Int, contextText: String?) {
+    func show(items: [TodoItem], trigger: SwitchTrigger) {
+        archiveShortcut = trigger == .disabled ? "" : "  \(trigger.displayName)"
         isEditingExisting = false
         isAutoFilled = false
         hasUserEditedInput = false
         setInputString("", selectAll: false)
         inputField.placeholderString = defaultPlaceholder
-        setContext(contextText)
-        reload(items: items, selectedIndex: selectedIndex)
+        setContext(nil)
+        reload(items: items, selectedIndex: 0, archived: false)
 
         panel.makeKeyAndOrderFront(nil)
         panel.orderFrontRegardless()
@@ -193,7 +208,7 @@ final class TodoHUD: NSObject, NSTextFieldDelegate {
         if let textView = inputField.currentEditor() as? NSTextView, textView.hasMarkedText() {
             return
         }
-        setInputString(trimmed, selectAll: true)
+        setInputString(trimmed, selectAll: !showingArchive)
         isAutoFilled = true
     }
 
@@ -211,22 +226,51 @@ final class TodoHUD: NSObject, NSTextFieldDelegate {
     }
 
     func showCodexBindingHint() {
-        contextLabel.stringValue = "请在目标 Codex 会话按 ⌘⌥L 复制链接，再选中这条待办按 ⌘L 绑定。"
+        showStatus("请在目标 Codex 会话按 ⌘⌥L 复制链接，再选中这条待办按 ⌘L 绑定。")
     }
 
-    func reload(items: [TodoItem], selectedIndex: Int) {
+    func showStatus(_ text: String) {
+        if showingArchive {
+            headerHintLabel.stringValue = text
+        } else {
+            contextLabel.stringValue = text
+        }
+    }
+
+    @objc private func toggleArchive() {
+        onToggleArchive?()
+    }
+
+    func reload(items: [TodoItem], selectedIndex: Int, archived: Bool) {
+        if showingArchive != archived {
+            showingArchive = archived
+            if archived { panel.makeFirstResponder(nil) }
+            inputField.isHidden = archived
+            contextLabel.isHidden = archived
+            if !archived, panel.isVisible {
+                panel.makeFirstResponder(inputField)
+                if isAutoFilled { inputField.selectText(nil) }
+            }
+        }
+        let topHeight = headerHeight + (archived ? 0 : inputAreaHeight)
+        dividerTop.constant = topHeight
+        headerBadge.stringValue = archived ? "已归档" : "待办"
+        headerHintLabel.stringValue = archived ? "Enter 打开 · ↑↓ 选择 · ⌘D 恢复 · Esc 关闭" : defaultHint
+        archiveButton.title = (archived ? "返回待办" : "查看归档") + archiveShortcut
+        archiveButton.isEnabled = !isEditingExisting
+        emptyLabel.stringValue = archived ? "暂无归档 · 完成的待办会在 10 分钟后归档" : "还没有待办 · 确认或输入标题后按 Enter 新增"
         for r in rows { r.removeFromSuperview() }
         rows.removeAll()
 
         let pending = items.filter { !$0.isDone }.count
-        headerCountLabel.stringValue = "\(pending) 项未完成"
+        headerCountLabel.stringValue = archived ? "\(items.count) 项" : "\(pending) 项未完成"
 
         let contentHeight = listPadding * 2 + CGFloat(items.count) * rowHeight
         listContainer.frame = NSRect(x: 0, y: 0, width: panelWidth, height: max(contentHeight, 1))
 
         for (idx, item) in items.enumerated() {
             let row = TodoRowView(frame: NSRect(x: 10, y: listPadding + CGFloat(idx) * rowHeight, width: panelWidth - 20, height: rowHeight - 4))
-            row.configure(item: item)
+            row.configure(item: item, archived: archived)
             row.onClick = { [weak self] in
                 self?.onActivateIndex?(idx)
             }
@@ -237,7 +281,7 @@ final class TodoHUD: NSObject, NSTextFieldDelegate {
         emptyLabel.isHidden = !items.isEmpty
         let visibleRows = max(1, min(items.count, maxVisibleRows))
         let listHeight = listPadding * 2 + CGFloat(visibleRows) * rowHeight
-        resizeAndCenter(height: headerHeight + inputAreaHeight + 1 + listHeight)
+        resizeAndCenter(height: topHeight + 1 + listHeight)
         updateSelection(index: selectedIndex)
     }
 
@@ -258,6 +302,7 @@ final class TodoHUD: NSObject, NSTextFieldDelegate {
 
     func beginEditing(text: String) {
         isEditingExisting = true
+        archiveButton.isEnabled = false
         isAutoFilled = false
         hasUserEditedInput = true
         setInputString(text, selectAll: false)
@@ -268,6 +313,7 @@ final class TodoHUD: NSObject, NSTextFieldDelegate {
 
     func endEditing() {
         isEditingExisting = false
+        archiveButton.isEnabled = true
         isAutoFilled = false
         hasUserEditedInput = false
         setInputString("", selectAll: false)
@@ -322,6 +368,13 @@ final class TodoHUD: NSObject, NSTextFieldDelegate {
 
     private func moveSelection(by delta: Int) {
         guard !rows.isEmpty else { return }
+        if !showingArchive && !isEditingExisting {
+            hasUserEditedInput = true
+            if isAutoFilled {
+                setInputString("", selectAll: false)
+                isAutoFilled = false
+            }
+        }
         moveSelection(to: (selectedIndex + delta + rows.count) % rows.count, scrollToVisible: true)
     }
 
@@ -339,14 +392,23 @@ final class TodoHUD: NSObject, NSTextFieldDelegate {
     }
 
     private func moveSelection(to index: Int, scrollToVisible: Bool) {
-        if isAutoFilled && !isEditingExisting {
-            setInputString("", selectAll: false)
-            isAutoFilled = false
-        }
         if selectedIndex != index {
             updateSelection(index: index, scrollToVisible: scrollToVisible)
         }
         onSelectionMoved?()
+    }
+
+    private func handleArchiveKey(_ event: NSEvent) -> Bool {
+        guard showingArchive, event.modifierFlags.intersection([.command, .option, .control]).isEmpty else { return false }
+        switch Int(event.keyCode) {
+        case kVK_Return, kVK_ANSI_KeypadEnter: onActivateIndex?(selectedIndex)
+        case kVK_Escape: onCancel?()
+        case kVK_DownArrow: moveSelection(by: 1)
+        case kVK_UpArrow: moveSelection(by: -1)
+        case kVK_Tab: moveSelection(by: event.modifierFlags.contains(.shift) ? -1 : 1)
+        default: return false
+        }
+        return true
     }
 
     /// ⌘-shortcuts; returns true when handled.
@@ -356,36 +418,32 @@ final class TodoHUD: NSObject, NSTextFieldDelegate {
 
         // Let text editing shortcuts (copy/paste/select all/undo) work in the field
         let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
-        switch (event.keyCode, key) {
-        case (51, _), (117, _): // ⌘⌫ / ⌘⌦
-            guard !rows.isEmpty, !isEditingExisting else { return false }
-            onDeleteIndex?(selectedIndex)
-            return true
-        case (_, "d"):
-            guard !rows.isEmpty, !isEditingExisting else { return true }
+        switch key {
+        case "d":
+            guard !rows.isEmpty, !isEditingExisting, !event.isARepeat else { return true }
             onToggleDoneIndex?(selectedIndex)
             return true
-        case (_, "e"):
-            guard !rows.isEmpty, !isEditingExisting else { return true }
+        case "e":
+            guard !rows.isEmpty, !isEditingExisting, !showingArchive else { return true }
             onEditIndex?(selectedIndex)
             return true
-        case (_, "l"):
+        case "l":
             guard !rows.isEmpty, !isEditingExisting else { return true }
             onBindCodexLink?(selectedIndex)
             return true
-        case (_, ","):
+        case ",":
             onOpenSettings?()
             return true
         // A menu-bar-only app has no Edit menu, so standard text shortcuts must be routed by hand
-        case (_, "a"):
+        case "a":
             return NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: self)
-        case (_, "c"):
+        case "c":
             return NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: self)
-        case (_, "v"):
+        case "v":
             return NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: self)
-        case (_, "x"):
+        case "x":
             return NSApp.sendAction(#selector(NSText.cut(_:)), to: nil, from: self)
-        case (_, "z"):
+        case "z":
             let undo = mods.contains(.shift) ? Selector(("redo:")) : Selector(("undo:"))
             return NSApp.sendAction(undo, to: nil, from: self)
         default:
@@ -427,12 +485,14 @@ final class TodoHUD: NSObject, NSTextFieldDelegate {
 /// Borderless panels refuse key status by default; the todo panel needs it for text input.
 private final class TodoKeyPanel: NSPanel {
     var onCommandKey: ((NSEvent) -> Bool)?
+    var onArchiveKey: ((NSEvent) -> Bool)?
     var onMouseMoved: ((NSPoint) -> Void)?
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
     override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, onArchiveKey?(event) == true { return }
         if event.type == .mouseMoved {
             onMouseMoved?(event.locationInWindow)
         }
@@ -494,14 +554,19 @@ private final class TodoRowView: NSView {
         refreshColors()
     }
 
-    func configure(item: TodoItem) {
+    func configure(item: TodoItem, archived: Bool) {
         statusLabel.stringValue = item.isDone ? "✓" : "○"
         statusLabel.textColor = item.isDone ? .systemGreen : .secondaryLabelColor
         titleLabel.stringValue = item.text
-        titleLabel.textColor = item.isDone ? .tertiaryLabelColor : .labelColor
+        titleLabel.textColor = item.isDone && !archived ? .secondaryLabelColor : .labelColor
 
         var subtitle = item.anchor?.displayText ?? "未绑定位置"
-        subtitle += " · " + TodoRowView.relativeFormatter.localizedString(for: item.createdAt, relativeTo: Date())
+        if !archived, let deadline = item.archiveAt {
+            subtitle = "\(deadline.formatted(date: .omitted, time: .shortened)) 归档 · ⌘D 撤销 · \(subtitle)"
+        } else {
+            let date = item.completedAt ?? item.createdAt
+            subtitle += " · " + TodoRowView.relativeFormatter.localizedString(for: date, relativeTo: Date())
+        }
         subtitleLabel.stringValue = subtitle
 
         if let bid = item.anchor?.bundleIdentifier,
@@ -510,7 +575,7 @@ private final class TodoRowView: NSView {
         } else {
             iconView.image = NSImage(systemSymbolName: "checklist", accessibilityDescription: nil)
         }
-        iconView.alphaValue = item.isDone ? 0.45 : 1
+        iconView.alphaValue = item.isDone && !archived ? 0.45 : 1
         refreshColors()
     }
 

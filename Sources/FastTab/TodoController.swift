@@ -12,20 +12,24 @@ final class TodoController {
 
     var onOpenSettings: (() -> Void)?
     var onPendingCountChanged: ((Int) -> Void)?
+    var trigger: SwitchTrigger = .doubleControl
 
     private var displayed: [TodoItem] = []
     private var capturedAnchor: TodoAnchor?
     private var captureToken = 0
-    private var waitingForCodex = false
+    private var waitingForCapture = false
     private var pendingSubmit: String?
     private var editingID: UUID?
+    private var showingArchive = false
+    private var activeSelection: UUID?
+    private var archiveTimer: Timer?
     private var userMovedSelection = false
     private var previousApp: NSRunningApplication?
 
     var isVisible: Bool { hud.isVisible }
 
-    init(windowTracker: WindowTracker, tabProviderManager: TabProviderManager) {
-        store = TodoStore()
+    init(windowTracker: WindowTracker, tabProviderManager: TabProviderManager, store: TodoStore = TodoStore()) {
+        self.store = store
         navigator = TodoNavigator(windowTracker: windowTracker, tabProviderManager: tabProviderManager)
 
         store.onChange = { [weak self] in
@@ -37,7 +41,7 @@ final class TodoController {
         hud.onCancel = { [weak self] in self?.cancel() }
         hud.onActivateIndex = { [weak self] idx in self?.jump(toIndex: idx) }
         hud.onToggleDoneIndex = { [weak self] idx in self?.toggleDone(index: idx) }
-        hud.onDeleteIndex = { [weak self] idx in self?.delete(index: idx) }
+        hud.onToggleArchive = { [weak self] in self?.toggle() }
         hud.onEditIndex = { [weak self] idx in self?.beginEdit(index: idx) }
         hud.onBindCodexLink = { [weak self] idx in self?.bindCodexLink(index: idx) }
         hud.onOpenSettings = { [weak self] in
@@ -56,31 +60,36 @@ final class TodoController {
     // MARK: - Show / Hide
 
     func toggle() {
-        if hud.isVisible {
-            cancel()
-        } else {
+        guard hud.isVisible else {
             show()
+            return
         }
+        guard editingID == nil else { return }
+        pendingSubmit = nil
+        if !showingArchive { activeSelection = selectedID }
+        showingArchive.toggle()
+        refresh(keepSelectionOn: showingArchive ? nil : activeSelection)
     }
 
     func show() {
         previousApp = NSWorkspace.shared.frontmostApplication
         capturedAnchor = nil
-        waitingForCodex = previousApp?.bundleIdentifier == CodexThreadIndex.bundleIdentifier
+        waitingForCapture = true
         pendingSubmit = nil
         editingID = nil
         userMovedSelection = false
-        displayed = store.sortedForDisplay
-        hud.show(items: displayed, selectedIndex: 0, contextText: nil)
+        showingArchive = false
+        loadList()
+        hud.show(items: displayed, trigger: trigger)
 
         captureToken += 1
         let token = captureToken
         navigator.captureCurrentContext(of: previousApp) { [weak self] anchor in
             guard let self, self.captureToken == token, self.hud.isVisible else { return }
-            self.waitingForCodex = false
+            self.waitingForCapture = false
             self.capturedAnchor = anchor
             self.hud.setContext(anchor?.displayText ?? "（当前应用不支持定位，仅记录文字）")
-            if let anchor, !self.userMovedSelection, self.editingID == nil, self.pendingSubmit == nil {
+            if let anchor, self.editingID == nil, self.pendingSubmit == nil {
                 self.hud.prefillTitle(anchor.suggestedTitle)
             }
             self.applyInitialSelection()
@@ -108,6 +117,8 @@ final class TodoController {
 
     private func hideAndRestore(restoreFocus: Bool) {
         captureToken += 1
+        archiveTimer?.invalidate()
+        archiveTimer = nil
         pendingSubmit = nil
         editingID = nil
         hud.hide()
@@ -141,18 +152,29 @@ final class TodoController {
             return
         }
 
-        if waitingForCodex {
+        if showingArchive {
+            jump(toIndex: hud.selectedIndex)
+            return
+        }
+
+        if waitingForCapture {
             pendingSubmit = text
             return
         }
 
         if !text.isEmpty {
-            let item = store.add(text: text, anchor: capturedAnchor)
-            FastLog.info("Todo added: app=\(capturedAnchor?.appName ?? "nil")")
+            let (item, result) = store.add(text: text, anchor: capturedAnchor)
             hud.endEditing()
             refresh(keepSelectionOn: item.id)
-            if capturedAnchor?.codexTitle != nil, capturedAnchor?.codexThreadID == nil {
-                hud.showCodexBindingHint()
+            switch result {
+            case .existing:
+                hud.showStatus("已选中已有待办，未重复添加。")
+            case .restored:
+                hud.showStatus("已恢复原待办，保留原有标题。")
+            case .added:
+                if capturedAnchor?.codexTitle != nil, capturedAnchor?.codexThreadID == nil {
+                    hud.showCodexBindingHint()
+                }
             }
             return
         }
@@ -187,6 +209,10 @@ final class TodoController {
             return
         }
         let id = displayed[index].id
+        guard !store.items.contains(where: { $0.id != id && $0.anchor?.codexThreadID == threadID }) else {
+            hud.showStatus("该会话已关联其他待办，未重复绑定。")
+            return
+        }
         store.update(id) { $0.anchor?.codexThreadID = threadID }
         refresh(keepSelectionOn: id)
         hud.setContext(capturedAnchor?.displayText)
@@ -195,14 +221,12 @@ final class TodoController {
     private func toggleDone(index idx: Int) {
         guard idx >= 0, idx < displayed.count else { return }
         let id = displayed[idx].id
-        store.update(id) { $0.isDone.toggle() }
-        refresh(keepSelectionAt: idx)
-    }
-
-    private func delete(index idx: Int) {
-        guard idx >= 0, idx < displayed.count else { return }
-        store.remove(displayed[idx].id)
-        refresh(keepSelectionAt: idx)
+        store.update(id) { item in
+            item.setDone(!item.isDone)
+            if !item.isDone { item.lastVisitedAt = Date() }
+        }
+        showingArchive = false
+        refresh(keepSelectionOn: id)
     }
 
     private func beginEdit(index idx: Int) {
@@ -211,15 +235,27 @@ final class TodoController {
         hud.beginEditing(text: displayed[idx].text)
     }
 
-    private func refresh(keepSelectionOn id: UUID) {
-        displayed = store.sortedForDisplay
-        userMovedSelection = true
-        hud.reload(items: displayed, selectedIndex: displayed.firstIndex(where: { $0.id == id }) ?? 0)
+    private var selectedID: UUID? {
+        displayed.indices.contains(hud.selectedIndex) ? displayed[hud.selectedIndex].id : nil
     }
 
-    private func refresh(keepSelectionAt idx: Int) {
-        displayed = store.sortedForDisplay
+    private func loadList() {
+        archiveTimer?.invalidate()
+        let now = Date()
+        displayed = store.list(archived: showingArchive, at: now)
+        guard let next = store.items.compactMap(\.archiveAt).filter({ $0 > now }).min() else { return }
+        let timer = Timer(fire: next, interval: 0, repeats: false) { [weak self] _ in
+            guard let self, self.hud.isVisible else { return }
+            self.refresh(keepSelectionOn: self.selectedID, fallback: self.hud.selectedIndex)
+        }
+        archiveTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    private func refresh(keepSelectionOn id: UUID?, fallback: Int = 0) {
+        loadList()
         userMovedSelection = true
-        hud.reload(items: displayed, selectedIndex: min(idx, max(0, displayed.count - 1)))
+        let index = displayed.firstIndex { $0.id == id } ?? fallback
+        hud.reload(items: displayed, selectedIndex: index, archived: showingArchive)
     }
 }

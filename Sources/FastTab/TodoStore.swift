@@ -3,19 +3,22 @@ import Foundation
 /// Persists todos as JSON in ~/Library/Application Support/FastTab/todos.json.
 /// All access happens on the main thread.
 final class TodoStore {
+    enum AddResult { case added, existing, restored }
+
     private(set) var items: [TodoItem] = []
     var onChange: (() -> Void)?
 
     let fileURL: URL
     private let ioQueue = DispatchQueue(label: "com.fasttab.todo-store", qos: .utility)
 
-    init() {
+    init(directory: URL? = nil) {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
-        let dir = base.appendingPathComponent("FastTab", isDirectory: true)
+        let dir = directory ?? base.appendingPathComponent("FastTab", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         fileURL = dir.appendingPathComponent("todos.json")
         load()
+        mergeExistingDuplicates()
         if items.contains(where: { $0.anchor?.codexTitle != nil && $0.anchor?.codexThreadID == nil }) {
             ioQueue.async { [weak self] in
                 let index = CodexThreadIndex()
@@ -28,19 +31,41 @@ final class TodoStore {
         items.filter { !$0.isDone }.count
     }
 
-    /// Undone first (most recently visited first), then done items (most recently created first).
-    var sortedForDisplay: [TodoItem] {
-        let pending = items.filter { !$0.isDone }.sorted { $0.lastVisitedAt > $1.lastVisitedAt }
-        let done = items.filter { $0.isDone }.sorted { $0.createdAt > $1.createdAt }
-        return pending + done
+    func list(archived: Bool, at now: Date) -> [TodoItem] {
+        items.filter { item in
+            let isArchived = item.archiveAt.map { $0 <= now } ?? false
+            return isArchived == archived
+        }.sorted(by: Self.orderedFirst)
     }
 
-    @discardableResult
-    func add(text: String, anchor: TodoAnchor?) -> TodoItem {
+    private static func orderedFirst(_ lhs: TodoItem, _ rhs: TodoItem) -> Bool {
+        if lhs.isDone != rhs.isDone { return !lhs.isDone }
+        if lhs.isDone { return (lhs.completedAt ?? lhs.createdAt) > (rhs.completedAt ?? rhs.createdAt) }
+        return lhs.lastVisitedAt > rhs.lastVisitedAt
+    }
+
+    private func existingIndex(for anchor: TodoAnchor?) -> Int? {
+        guard let anchor, let key = anchor.identity else { return nil }
+        if let index = items.firstIndex(where: { $0.anchor?.identity == key }) { return index }
+        if anchor.codexThreadID != nil, let title = anchor.codexTitle {
+            return items.firstIndex { $0.anchor?.identity == .unboundCodex(title) }
+        }
+        return nil
+    }
+
+    func add(text: String, anchor: TodoAnchor?) -> (TodoItem, AddResult) {
+        if let index = existingIndex(for: anchor) {
+            let wasDone = items[index].isDone
+            items[index].setDone(false)
+            items[index].lastVisitedAt = Date()
+            items[index].anchor = anchor
+            save()
+            return (items[index], wasDone ? .restored : .existing)
+        }
         let item = TodoItem(text: text, anchor: anchor)
         items.append(item)
         save()
-        return item
+        return (item, .added)
     }
 
     func update(_ id: UUID, _ mutate: (inout TodoItem) -> Void) {
@@ -49,16 +74,33 @@ final class TodoStore {
         save()
     }
 
-    func remove(_ id: UUID) {
-        items.removeAll { $0.id == id }
-        save()
+    private func mergeExistingDuplicates() {
+        var seen = Set<TodoAnchor.Identity>()
+        let distinct = items.sorted(by: Self.orderedFirst).filter { item in
+            guard let key = item.anchor?.identity else { return true }
+            switch key {
+            case .unboundCodex, .editor: return true
+            default: return seen.insert(key).inserted
+            }
+        }
+        guard distinct.count < items.count else { return }
+        let backup = fileURL.deletingLastPathComponent().appendingPathComponent("todos-before-dedup-\(Int(Date().timeIntervalSince1970)).json")
+        do {
+            try FileManager.default.copyItem(at: fileURL, to: backup)
+            items = distinct
+            save()
+        } catch {
+            FastLog.info("TodoStore: backup failed, skipped deduplication: \(error.localizedDescription)")
+        }
     }
 
     private func bindMissingCodexThreads(using index: CodexThreadIndex) {
         var count = 0
+        var existing = Set(items.compactMap { $0.anchor?.codexThreadID })
         for position in items.indices {
             guard let anchor = items[position].anchor, anchor.codexThreadID == nil,
-                  let title = anchor.codexTitle, let id = index.uniqueID(for: title) else { continue }
+                  let title = anchor.codexTitle, let id = index.uniqueID(for: title),
+                  existing.insert(id).inserted else { continue }
             items[position].anchor?.codexThreadID = id
             count += 1
         }
