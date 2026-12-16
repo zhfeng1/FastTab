@@ -51,9 +51,9 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.3.1</string>
+    <string>0.4.0</string>
     <key>CFBundleVersion</key>
-    <string>5</string>
+    <string>6</string>
     <key>LSMinimumSystemVersion</key>
     <string>13.0</string>
     <key>LSUIElement</key>
@@ -61,7 +61,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSAppleEventsUsageDescription</key>
-    <string>FastTab 需要通过 Apple Events 读取和切换 Chrome / ego-lite 浏览器的标签页。</string>
+    <string>FastTab 需要通过 Apple Events 读取和切换浏览器标签页，以便切换页签、记录和打开网页待办。</string>
 </dict>
 </plist>
 EOF

@@ -35,28 +35,42 @@ jobs:
         run: |
           if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
             VERSION="$GITHUB_REF_NAME"
+            APP_VERSION=$(plutil -extract CFBundleShortVersionString raw dist/FastTab.app/Contents/Info.plist)
+            if [[ "$VERSION" != "v$APP_VERSION" ]]; then
+              echo "::error::Tag $VERSION does not match app version $APP_VERSION"
+              exit 1
+            fi
           else
             VERSION="$(git rev-parse --short HEAD)"
           fi
-          ZIP="dist/FastTab-${VERSION}.zip"
+          cd dist
+          codesign --verify --deep --strict FastTab.app
+          ARCH=$(uname -m)
+          lipo FastTab.app/Contents/MacOS/FastTab -verify_arch "$ARCH"
+          ZIP="FastTab-${VERSION}-macos-${ARCH}.zip"
           # ditto keeps the bundle structure, symlinks and code signature intact
-          ditto -c -k --sequesterRsrc --keepParent dist/FastTab.app "$ZIP"
-          echo "zip=$ZIP" >> "$GITHUB_OUTPUT"
+          ditto -c -k --sequesterRsrc --keepParent FastTab.app "$ZIP"
+          shasum -a 256 "$ZIP" > "$ZIP.sha256"
+          echo "zip=dist/$ZIP" >> "$GITHUB_OUTPUT"
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
           name: FastTab-${{ github.sha }}
-          path: ${{ steps.zip.outputs.zip }}
+          path: |
+            ${{ steps.zip.outputs.zip }}
+            ${{ steps.zip.outputs.zip }}.sha256
           retention-days: 14
 
       - name: Attach to GitHub Release (tags only)
         if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
+          ZIP: ${{ steps.zip.outputs.zip }}
         run: |
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" "${{ steps.zip.outputs.zip }}" --clobber
+            gh release upload "$GITHUB_REF_NAME" "$ZIP" "$ZIP.sha256" --clobber
           else
-            gh release create "$GITHUB_REF_NAME" "${{ steps.zip.outputs.zip }}" --generate-notes
+            gh release create "$GITHUB_REF_NAME" "$ZIP" "$ZIP.sha256" \
+              --verify-tag --title "FastTab $GITHUB_REF_NAME" --notes-from-tag
           fi
