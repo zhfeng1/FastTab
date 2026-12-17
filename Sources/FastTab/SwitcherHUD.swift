@@ -9,7 +9,7 @@ final class SwitcherHUD {
     private let rootContentView = NSView()
     private let headerModeBadge = NSTextField(labelWithString: "")
     private let headerCountLabel = NSTextField(labelWithString: "")
-    private let headerHintLabel = NSTextField(labelWithString: "Tab 切换 · W 关闭 · ⌘, 设置 · Esc 取消")
+    private let headerHintLabel = NSTextField(labelWithString: "")
     private let scrollView = NSScrollView()
     private let listContainer = FlippedStackView()
 
@@ -134,6 +134,14 @@ final class SwitcherHUD {
         self.hoveredIndex = nil
         self.lastMouseLocation = NSEvent.mouseLocation
         headerModeBadge.stringValue = mode.badgeText
+        if case .tab(.agentAX(let target)) = items.first?.payload,
+           case .tabs(let name, let bundleID) = mode {
+            let appName = bundleID == CodexThreadIndex.bundleIdentifier ? "Codex" : name
+            headerModeBadge.stringValue = "\(target.isConversation ? "会话" : "页签") · \(appName)"
+            headerHintLabel.stringValue = "Tab 切换 · Enter 确认 · ⌘, 设置 · Esc 取消"
+        } else {
+            headerHintLabel.stringValue = "Tab 切换 · W 关闭 · ⌘, 设置 · Esc 取消"
+        }
         headerCountLabel.stringValue = "\(items.count) 项"
 
         rebuildRows(items: items)

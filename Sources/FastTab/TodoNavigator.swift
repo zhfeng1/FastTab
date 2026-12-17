@@ -478,6 +478,8 @@ final class TodoNavigator {
     static func windowID(of item: SwitcherItem) -> CGWindowID? {
         guard case .tab(let backend) = item.payload else { return nil }
         switch backend {
+        case .agentAX(let target):
+            return target.windowID
         case .jetBrainsAX(_, let windowID, _, _):
             return windowID
         case .nativeWindowAX(_, _, let windowID, _, _):

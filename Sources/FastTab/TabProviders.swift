@@ -4,6 +4,7 @@ import ApplicationServices
 /// Coordinates tab discovery, MRU ordering, activation, and closing for Chromium browsers, JetBrains IDEs, and native macOS NSWindow tab bars.
 final class TabProviderManager {
     private let browserProvider = ChromiumAppleScriptTabProvider()
+    private let agentProvider = AgentAXTabProvider()
     private let jetBrainsProvider = JetBrainsAXTabProvider()
     private let nativeWindowProvider = NativeWindowAXTabProvider()
 
@@ -33,6 +34,7 @@ final class TabProviderManager {
 
     func invalidateAllCaches() {
         browserProvider.invalidateCache()
+        agentProvider.invalidateCache()
         jetBrainsProvider.invalidateCache()
         nativeWindowProvider.invalidateCache()
     }
@@ -40,6 +42,7 @@ final class TabProviderManager {
     /// Returns whether the bundle ID is a dedicated tab-switching target.
     func isSupportedTabApp(bundleIdentifier: String) -> Bool {
         browserProvider.supports(bundleIdentifier: bundleIdentifier) ||
+        agentProvider.supports(bundleIdentifier: bundleIdentifier) ||
         jetBrainsProvider.supports(bundleIdentifier: bundleIdentifier) ||
         nativeWindowProvider.supports(bundleIdentifier: bundleIdentifier)
     }
@@ -65,6 +68,12 @@ final class TabProviderManager {
                 windowKey: snapshot.windowKey ?? "\(bundleID):front",
                 activeID: snapshot.activeItemID
             )
+        }
+
+        if agentProvider.supports(bundleIdentifier: bundleID),
+           let snapshot = agentProvider.fetchTabs(app: app, preferCache: preferCache, mergeAllWindows: mergeAllWindows),
+           let windowKey = snapshot.windowKey {
+            return applyMRU(items: snapshot.items, windowKey: windowKey, activeID: snapshot.activeItemID)
         }
 
         if jetBrainsProvider.supports(bundleIdentifier: bundleID) {
@@ -122,6 +131,9 @@ final class TabProviderManager {
                 let mruKey = mergeAllWindows ? "\(bundleID):all" : "\(bundleID):front"
                 recordMRUSelection(windowKey: mruKey, itemID: item.id)
                 browserProvider.activateTab(bundleID: bundleID, windowIndex: windowIndex, tabIndex: tabIndex)
+            case .agentAX(let target):
+                recordMRUSelection(windowKey: target.windowKey, itemID: item.id)
+                agentProvider.activate(target, item: item, mergeAllWindows: mergeAllWindows)
             case .jetBrainsAX(let pid, let windowID, let windowElement, let element):
                 if let app = NSRunningApplication(processIdentifier: pid), let bid = app.bundleIdentifier {
                     let wid = windowID != 0 ? windowID : jetBrainsProvider.cachedFocusedWindowID(for: pid)
@@ -141,10 +153,12 @@ final class TabProviderManager {
     }
 
     /// Closes the chosen tab item.
-    func close(item: SwitcherItem, windowTracker: WindowTracker) {
+    func close(item: SwitcherItem, windowTracker: WindowTracker) -> Bool {
         switch item.payload {
         case .tab(let backend):
             switch backend {
+            case .agentAX:
+                return false
             case .chromiumAppleScript(_, let bundleID, let windowIndex, let tabIndex, _):
                 browserProvider.closeTab(bundleID: bundleID, windowIndex: windowIndex, tabIndex: tabIndex)
             case .jetBrainsAX(let pid, let windowID, let windowElement, let element):
@@ -157,6 +171,7 @@ final class TabProviderManager {
         case .window(let win):
             windowTracker.close(window: win)
         }
+        return true
     }
 
     /// Produces a compact diagnostic report for the frontmost application's tab accessibility/scripting state.
@@ -183,6 +198,20 @@ final class TabProviderManager {
                 }
             } else {
                 lines.append("Result: nil (请检查系统设置 -> 隐私与安全性 -> 自动化 权限)")
+            }
+        } else if agentProvider.supports(bundleIdentifier: bid) {
+            let start = CFAbsoluteTimeGetCurrent()
+            let snapshot = agentProvider.fetchTabs(app: app, preferCache: false, mergeAllWindows: mergeAllWindows)
+            let ms = Int((CFAbsoluteTimeGetCurrent() - start) * 1000)
+            lines.append("Provider: AgentAX (mergeAllWindows=\(mergeAllWindows), \(ms)ms)")
+            if let snapshot {
+                let chats = snapshot.items.filter { item in
+                    guard case .tab(.agentAX(let target)) = item.payload else { return false }
+                    return target.isConversation
+                }.count
+                lines.append("Tabs: \(snapshot.items.count - chats), conversations: \(chats), active: \(snapshot.activeItemID != nil)")
+            } else {
+                lines.append("未识别到页签或会话，请展开侧栏和项目分组后重试。")
             }
         } else if jetBrainsProvider.supports(bundleIdentifier: bid) {
             let start = CFAbsoluteTimeGetCurrent()

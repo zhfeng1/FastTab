@@ -185,6 +185,7 @@ struct WindowInfo {
 
 enum TabItemBackend {
     case chromiumAppleScript(appName: String, bundleIdentifier: String, windowIndex: Int, tabIndex: Int, url: String)
+    case agentAX(AgentTabTarget)
     case jetBrainsAX(pid: pid_t, windowID: CGWindowID, windowElement: AXUIElement?, element: AXUIElement?)
     case nativeWindowAX(pid: pid_t, windowKey: String, windowID: CGWindowID, windowElement: AXUIElement?, element: AXUIElement?)
     case fallbackWindow(WindowInfo)

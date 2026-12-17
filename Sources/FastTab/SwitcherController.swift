@@ -326,7 +326,7 @@ final class SwitcherController: HotkeyManagerDelegate {
         showHUDImmediatelyIfPending()
 
         let target = items[selectedIndex]
-        tabProviderManager.close(item: target, windowTracker: windowTracker)
+        guard tabProviderManager.close(item: target, windowTracker: windowTracker) else { return }
 
         items.remove(at: selectedIndex)
         if items.isEmpty {
@@ -351,6 +351,8 @@ final class SwitcherController: HotkeyManagerDelegate {
         self.items = items
 
         if items.count <= 1 {
+            self.selectedIndex = 0
+        } else if case .tab(.agentAX) = items[0].payload, !items[0].isCurrent, !reverse {
             self.selectedIndex = 0
         } else {
             self.selectedIndex = reverse ? (items.count - 1) : 1

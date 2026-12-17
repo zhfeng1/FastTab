@@ -81,7 +81,7 @@
 | 松开 <kbd>⌘</kbd> / <kbd>⌥</kbd> | 按住模式下立即提交并切换到当前选中项 |
 | <kbd>Tab</kbd> / <kbd>⇧</kbd> + <kbd>Tab</kbd> / <kbd>↑</kbd> <kbd>↓</kbd> <kbd>←</kbd> <kbd>→</kbd> | 在浮层列表中前后移动选中项（双击常驻浮层可直接按 `Tab` 步进） |
 | <kbd>⌘</kbd> + <kbd>`</kbd> | 按住 `⌘` 会话中反向步进 |
-| <kbd>W</kbd> | 直接关闭当前选中的窗口或页签，并原地刷新列表 |
+| <kbd>W</kbd> | 关闭当前选中的窗口或页签，并原地刷新列表。Codex 和 Antigravity 专用列表仅支持切换，不会关闭或归档会话。 |
 | <kbd>Enter</kbd> / <kbd>Space</kbd> / **鼠标点击** | 确认并切换到选中项 |
 | <kbd>Esc</kbd> / **点击浮层外部** | 取消本次切换 |
 | <kbd>⌘</kbd> + <kbd>,</kbd> | 关闭浮层并打开「FastTab 偏好设置」 |
@@ -94,8 +94,15 @@
 | :--- | :--- | :--- |
 | **Chromium 浏览器** | Google Chrome（含 Canary / Beta）、Brave、Microsoft Edge、Vivaldi、ego-lite / ego | 进程内预编译 AppleScript + 后台预热缓存 |
 | **JetBrains IDE** | IntelliJ IDEA、WebStorm、PyCharm、GoLand、CLion、Rider 等全部 `com.jetbrains.*` | 无插件 Accessibility (AX) 树智能评分识别 |
+| **Codex / Antigravity** | Codex 桌面版、Antigravity | 通过辅助功能识别应用内标签栏和侧栏会话，不需要安装插件 |
 | **macOS 原生 `NSWindow` 标签页** | Ghostty、Finder、Terminal、Safari、Preview、TextEdit、Xcode 等所有原生标签栏应用 | 通用浅层 `AXTabGroup` / `AXTabButton` 自动识别（无需插件与自动化权限） |
 | **其他所有应用** | VS Code、微信等非原生标签页应用 | 自动降级为同应用多窗口 MRU 切换 |
+
+### Codex 与 Antigravity
+
+使用现有的「切换页签」快捷键（默认 `⌥ + Tab`）。有多个可识别的应用内页签时，优先切换页签；否则列出侧栏已加载的会话，按最近使用顺序切换。可用方向键选择、回车确认，或点击列表中的目标。此功能不需要事先添加待办。
+
+如果找不到某个会话，请展开应用侧栏和对应的项目分组。FastTab 不会扫描全部历史对话，也不会把新建、项目分组或归档按钮当成会话。仍无法识别时，可用菜单栏的「3 秒后诊断前台窗口页签」查看识别数量。
 
 ---
 
@@ -165,6 +172,7 @@ flowchart LR
     Win --> API["PrivateAPIs<br/>SkyLight / SLPS 跨 Space 聚焦"]
     Tab --> Chrome["Chromium Provider<br/>编译态 AppleScript"]
     Tab --> JB["JetBrains Provider<br/>无插件 AX 树解析"]
+    Tab --> Agent["AgentAXTabProvider<br/>Codex 与 Antigravity 页签、会话"]
     Tab --> Native["NativeWindow Provider<br/>通用原生 NSWindow AXTabGroup"]
     Ctrl --> HUD["SwitcherHUD<br/>居中毛玻璃浮层"]
     Ctrl --> Todo["TodoController<br/>待办与归档"]
@@ -182,6 +190,7 @@ flowchart LR
 | `SwitcherController.swift` | 会话状态机、盲切延迟调度、页签与同应用降级协调 |
 | `WindowTracker.swift` | 跨 Space 窗口 MRU 索引、`AXObserver` 与后台增量同步 |
 | `TabProviders.swift` | Chromium AppleScript 与 JetBrains AX 页签发现/激活/关闭 |
+| `AgentAXTabProvider.swift` | Codex 和 Antigravity 的页签、侧栏会话识别与激活 |
 | `PrivateAPIs.swift` | SkyLight / `SLPSSetFrontProcessWithOptions` 跨空间聚焦封装 |
 | `HUDPanel.swift` / `SwitcherHUD.swift` / `QuickLaunchHUD.swift` | 共用圆角浮层、窗口与页签切换、快速启动 |
 | `TodoController.swift` / `TodoHUD.swift` / `TodoStore.swift` | 待办交互、定时归档、去重与本地存储 |
