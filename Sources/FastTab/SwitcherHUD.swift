@@ -136,7 +136,12 @@ final class SwitcherHUD {
         headerModeBadge.stringValue = mode.badgeText
         if case .tab(.agentAX(let target)) = items.first?.payload,
            case .tabs(let name, let bundleID) = mode {
-            let appName = bundleID == CodexThreadIndex.bundleIdentifier ? "Codex" : name
+            let appName: String
+            switch target.kind {
+            case .codex: appName = "Codex"
+            case .claude: appName = "Claude"
+            case .antigravity: appName = bundleID == CodexThreadIndex.bundleIdentifier ? "Codex" : name
+            }
             headerModeBadge.stringValue = "\(target.isConversation ? "会话" : "页签") · \(appName)"
             headerHintLabel.stringValue = "Tab 切换 · Enter 确认 · ⌘, 设置 · Esc 取消"
         } else {

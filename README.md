@@ -6,7 +6,7 @@
 
 **macOS 原生窗口、页签与待办切换工具**
 
-*跨桌面切换窗口 · 无插件切换页签 · 从待办返回原网页或 Codex 会话*
+*跨桌面切换窗口 · 无插件切换页签与 AI 会话 · 从待办一键回到工作现场*
 
 <p>
   <a href="https://github.com/zhfeng1/FastTab/releases/latest">
@@ -18,15 +18,69 @@
   <img src="https://img.shields.io/badge/Arch-Apple%20Silicon%20%7C%20Source%20Intel-5856D6?style=flat-square" alt="Architecture" />
 </p>
 
-[下载安装](#-下载与安装) · [待办清单](#待办清单) · [快捷键指南](#-快捷键指南) · [支持应用](#-页签切换支持矩阵) · [权限配置](#-首次权限配置) · [技术架构](#-技术架构) · [常见问题](#-常见问题)
+[界面预览](#-界面预览) · [下载安装](#-下载与安装) · [待办清单](#待办清单) · [快捷键指南](#-快捷键指南) · [支持应用](#-页签切换支持矩阵) · [权限配置](#-首次权限配置) · [技术架构](#-技术架构) · [常见问题](#-常见问题)
 
 </div>
 
 ---
 
+## 📸 界面预览
+
+<div align="center">
+  <a href="assets/screenshots/window-switcher.png">
+    <img src="assets/screenshots/window-switcher.png" alt="FastTab 跨桌面窗口切换" width="100%" />
+  </a>
+  <p><strong>跨桌面窗口切换</strong> — <sub>全桌面 Space 窗口 MRU 索引，亚 5ms 呈现毛玻璃浮层</sub></p>
+</div>
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <a href="assets/screenshots/tab-switcher.png">
+        <img src="assets/screenshots/tab-switcher.png" alt="FastTab 同窗口页签切换" width="100%" />
+      </a>
+      <br />
+      <strong>同窗口页签切换</strong>
+      <br />
+      <sub>支持 Chromium、JetBrains 与 macOS 原生标签栏应用</sub>
+    </td>
+    <td width="50%" align="center">
+      <a href="assets/screenshots/agent-switcher.png">
+        <img src="assets/screenshots/agent-switcher.png" alt="FastTab AI 应用会话切换" width="100%" />
+      </a>
+      <br />
+      <strong>AI 应用会话切换</strong>
+      <br />
+      <sub>免插件识别应用内页签与侧栏会话，按最近使用排序</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <a href="assets/screenshots/todo-hud.png">
+        <img src="assets/screenshots/todo-hud.png" alt="FastTab 跨应用上下文待办" width="100%" />
+      </a>
+      <br />
+      <strong>跨应用上下文待办</strong>
+      <br />
+      <sub>自动绑定网页、IDE 页签或 AI 会话，10 分钟自动归档</sub>
+    </td>
+    <td width="50%" align="center">
+      <a href="assets/screenshots/quick-launch.png">
+        <img src="assets/screenshots/quick-launch.png" alt="FastTab 极速应用启动器" width="100%" />
+      </a>
+      <br />
+      <strong>极速应用启动器</strong>
+      <br />
+      <sub>按 <code>A–Z</code> / <code>0–9</code> 一键直达应用，绿点标示运行状态</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
 ## ✨ [v0.4.0](https://github.com/zhfeng1/FastTab/releases/tag/v0.4.0) 新增：从待办回到工作现场
 
-在浏览器里看 GitHub Issue 时，双击 `⌃`，按回车保存。切到 Codex 对话，再记一条。下次打开[待办清单](#待办清单)，点击其中一条，就能回到对应的网页或会话。网页关了可以重新打开；同一窗口里有多个 Codex 会话，也能按会话 ID 找回。
+在浏览器里看 GitHub Issue 时，双击 `⌃`，按回车保存。切到 AI 对话，再记一条。下次打开[待办清单](#待办清单)，点击其中一条，就能回到对应的网页或会话。网页关了可以重新打开；同一窗口里有多个会话，也能按会话 ID 找回。
 
 用 `⌘D` 标记完成，10 分钟后自动归档。面板打开时再双击 `⌃`，即可查看和恢复已归档的待办。
 
@@ -38,7 +92,7 @@
 - **🗂️ 同窗口页签切换 + 智能降级**：`⌥ + Tab` 原生支持主流 Chromium 浏览器（进程内预编译 AppleScript）、JetBrains 全家桶（无插件 Accessibility 树解析）以及 **所有采用 macOS 原生 `NSWindow` 标签栏的应用**（Ghostty、Finder、Terminal、Safari、Preview、Xcode 等）；遇到普通应用或单页签窗口时自动切换同应用其他窗口。
 - **💨 极速盲切（默认 `150 ms`，`0–400 ms` 可调）**：轻按并立即松开修饰键直接切回上一项，零视觉打扰；按住超过阈值或连续按 `Tab` 立即呈现居中毛玻璃 HUD。
 - **🎯 防误触的克制交互**：居中毛玻璃浮层支持方向键导航、`W` 原地关闭窗口/页签、`Enter` / `Space` 确认、鼠标**仅点击切换**（不劫持悬停）、`Esc` 或点击外部取消。
-- **📌 跨应用待办**：自动填入当前标题，同一网页或 Codex 会话不重复创建。清单保存在本机，重启后仍可使用。
+- **📌 跨应用待办**：自动填入当前标题，同一网页或 AI 会话不重复创建。清单保存在本机，重启后仍可使用。
 - **🪶 纯原生零依赖**：使用 Swift 和 AppKit 开发，无第三方 Swift Package，常驻菜单栏。
 - **🩺 内置诊断与可观测性**：菜单栏实时显示辅助功能授权与监听状态，内置「3 秒后诊断前台窗口页签（自动复制报告）」与一键查看 `FastTab.log` 性能日志。
 
@@ -68,11 +122,11 @@
 | `⌘D` | 标记完成，**10 分钟后归档**。在此期间再次按下可撤销。 |
 | 再次双击 `⌃` 或点击「查看归档」 | 切换到归档列表。按 `Enter` 打开原位置，`⌘D` 恢复到待办。 |
 
-**返回原位置**：Chromium 浏览器和 Safari 按 URL 查找已打开的页签，找不到时在原浏览器重新打开。JetBrains 和原生标签栏应用尝试定位仍打开的页签。Claude 桌面版在能识别对话链接时尝试返回对话。其他应用按窗口定位。
+**返回原位置**：Chromium 浏览器和 Safari 按 URL 查找已打开的页签，找不到时在原浏览器重新打开。JetBrains 和原生标签栏应用尝试定位仍打开的页签。主流 AI 桌面应用按会话 ID 或对话链接返回对应会话。其他应用按窗口定位。
 
-**绑定 Codex 本地会话**：FastTab 从 `~/.codex/session_index.jsonl`（支持 `CODEX_HOME`）读取会话标题和 ID，不读取聊天正文。标题唯一时自动绑定，绑定后改名不影响跳转。若显示「未绑定会话」，在目标对话中按 `⌘⌥L` 复制深链，再在待办清单选中对应项按 `⌘L` 绑定。只有手动绑定时才读取剪贴板。
+**绑定本地会话（Codex）**：FastTab 从 `~/.codex/session_index.jsonl`（支持 `CODEX_HOME`）读取会话标题和 ID，不读取聊天正文。标题唯一时自动绑定，绑定后改名不影响跳转。若显示「未绑定会话」，在目标对话中按 `⌘⌥L` 复制深链，再在待办清单选中对应项按 `⌘L` 绑定。只有手动绑定时才读取剪贴板。
 
-**去重与存储**：重复添加同一网页 URL 或 Codex 会话时，FastTab 会选中原记录；若已完成或归档，则恢复原记录并保留原标题。清单保存在 `~/Library/Application Support/FastTab/todos.json`。归档不会关闭网页，也不会改变 Codex 中的会话状态。
+**去重与存储**：重复添加同一网页 URL 或 AI 会话时，FastTab 会选中原记录；若已完成或归档，则恢复原记录并保留原标题。清单保存在 `~/Library/Application Support/FastTab/todos.json`。归档不会关闭网页，也不会改变原应用的会话状态。
 
 ### 窗口与页签浮层操作
 
@@ -81,7 +135,7 @@
 | 松开 <kbd>⌘</kbd> / <kbd>⌥</kbd> | 按住模式下立即提交并切换到当前选中项 |
 | <kbd>Tab</kbd> / <kbd>⇧</kbd> + <kbd>Tab</kbd> / <kbd>↑</kbd> <kbd>↓</kbd> <kbd>←</kbd> <kbd>→</kbd> | 在浮层列表中前后移动选中项（双击常驻浮层可直接按 `Tab` 步进） |
 | <kbd>⌘</kbd> + <kbd>`</kbd> | 按住 `⌘` 会话中反向步进 |
-| <kbd>W</kbd> | 关闭当前选中的窗口或页签，并原地刷新列表。Codex 和 Antigravity 专用列表仅支持切换，不会关闭或归档会话。 |
+| <kbd>W</kbd> | 关闭当前选中的窗口或页签，并原地刷新列表。AI 应用会话列表仅支持切换，不会关闭或归档会话。 |
 | <kbd>Enter</kbd> / <kbd>Space</kbd> / **鼠标点击** | 确认并切换到选中项 |
 | <kbd>Esc</kbd> / **点击浮层外部** | 取消本次切换 |
 | <kbd>⌘</kbd> + <kbd>,</kbd> | 关闭浮层并打开「FastTab 偏好设置」 |
@@ -94,11 +148,11 @@
 | :--- | :--- | :--- |
 | **Chromium 浏览器** | Google Chrome（含 Canary / Beta）、Brave、Microsoft Edge、Vivaldi、ego-lite / ego | 进程内预编译 AppleScript + 后台预热缓存 |
 | **JetBrains IDE** | IntelliJ IDEA、WebStorm、PyCharm、GoLand、CLion、Rider 等全部 `com.jetbrains.*` | 无插件 Accessibility (AX) 树智能评分识别 |
-| **Codex / Antigravity** | Codex 桌面版、Antigravity | 通过辅助功能识别应用内标签栏和侧栏会话，不需要安装插件 |
+| **AI 桌面应用** | 主流 AI 桌面客户端（持续扩展中） | 通过辅助功能识别应用内标签栏与侧栏会话，无需安装插件 |
 | **macOS 原生 `NSWindow` 标签页** | Ghostty、Finder、Terminal、Safari、Preview、TextEdit、Xcode 等所有原生标签栏应用 | 通用浅层 `AXTabGroup` / `AXTabButton` 自动识别（无需插件与自动化权限） |
 | **其他所有应用** | VS Code、微信等非原生标签页应用 | 自动降级为同应用多窗口 MRU 切换 |
 
-### Codex 与 Antigravity
+### AI 桌面应用会话切换
 
 使用现有的「切换页签」快捷键（默认 `⌥ + Tab`）。有多个可识别的应用内页签时，优先切换页签；否则列出侧栏已加载的会话，按最近使用顺序切换。可用方向键选择、回车确认，或点击列表中的目标。此功能不需要事先添加待办。
 
@@ -172,7 +226,7 @@ flowchart LR
     Win --> API["PrivateAPIs<br/>SkyLight / SLPS 跨 Space 聚焦"]
     Tab --> Chrome["Chromium Provider<br/>编译态 AppleScript"]
     Tab --> JB["JetBrains Provider<br/>无插件 AX 树解析"]
-    Tab --> Agent["AgentAXTabProvider<br/>Codex 与 Antigravity 页签、会话"]
+    Tab --> Agent["AgentAXTabProvider<br/>AI 桌面应用页签与会话"]
     Tab --> Native["NativeWindow Provider<br/>通用原生 NSWindow AXTabGroup"]
     Ctrl --> HUD["SwitcherHUD<br/>居中毛玻璃浮层"]
     Ctrl --> Todo["TodoController<br/>待办与归档"]
@@ -190,7 +244,7 @@ flowchart LR
 | `SwitcherController.swift` | 会话状态机、盲切延迟调度、页签与同应用降级协调 |
 | `WindowTracker.swift` | 跨 Space 窗口 MRU 索引、`AXObserver` 与后台增量同步 |
 | `TabProviders.swift` | Chromium AppleScript 与 JetBrains AX 页签发现/激活/关闭 |
-| `AgentAXTabProvider.swift` | Codex 和 Antigravity 的页签、侧栏会话识别与激活 |
+| `AgentAXTabProvider.swift` | AI 桌面应用的页签、侧栏会话识别与激活 |
 | `PrivateAPIs.swift` | SkyLight / `SLPSSetFrontProcessWithOptions` 跨空间聚焦封装 |
 | `HUDPanel.swift` / `SwitcherHUD.swift` / `QuickLaunchHUD.swift` | 共用圆角浮层、窗口与页签切换、快速启动 |
 | `TodoController.swift` / `TodoHUD.swift` / `TodoStore.swift` | 待办交互、定时归档、去重与本地存储 |
